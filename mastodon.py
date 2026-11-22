@@ -18,12 +18,13 @@ headers = {"Authorization": f"Bearer {token}"}
 instance = instance.rstrip('/')
 
 FEEDS = [
+    "https://www.omgubuntu.co.uk/feed",
     "https://www.phoronix.com/rss.php",       
     "https://lwn.net/headlines/newrss",              
-    "https://www.gamingonlinux.com/article_rss.php", 
-    "https://9to5linux.com/feed",                    
+    "https://www.gamingonlinux.com/article_rss.php",                
     "https://archlinux.org/feeds/news/",           
-    "https://bits.debian.org/feeds/atom.xml"
+    "https://bits.debian.org/feeds/atom.xml",
+    "https://fedoramagazine.org/feed/"
 ]
 
 oversize_skips = 0
@@ -40,6 +41,13 @@ cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
 
 for url in FEEDS:
     d = feedparser.parse(url)
+
+    # Temporary diagnostic prints
+    '''print(url)
+    print(getattr(d, "status", None))
+    print(len(d.entries))
+    print(d.bozo)'''
+
     for entry in d.entries:
         publish_date = entry.get("published") or entry.get("updated")
         try:
