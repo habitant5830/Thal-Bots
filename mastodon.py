@@ -91,7 +91,7 @@ for url in FEEDS:
                 print("Post contains more than 500 characters")
                 continue
             else:
-                payload = {"status": status_text, "visibility": "unlisted"}
+                payload = {"status": status_text, "visibility": "public"}
                 try:
                     response = requests.post(f"{instance}/api/v1/statuses", headers=headers, data=payload, timeout=10)
                     response.raise_for_status()
