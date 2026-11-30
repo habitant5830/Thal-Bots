@@ -173,3 +173,4 @@ https://www.gamingonlinux.com/2026/11/the-first-itch-io-showcase-featured-lots-o
 https://www.phoronix.com/news/Linux-7.5-Slab-Tiny
 https://www.phoronix.com/news/Razer-Edge-Linux-Patches
 https://www.phoronix.com/news/LLVM-Clang-Missed-Bulldozer-Opt
+https://www.phoronix.com/news/FreeRDP-3.34-Released
