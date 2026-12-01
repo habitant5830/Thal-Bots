@@ -209,3 +209,4 @@ https://www.phoronix.com/news/Linux-7.5-Networking-QUIC
 https://www.phoronix.com/news/Ubuntu-Concept-RTX-Spark
 https://lwn.net/Articles/1110270/
 https://www.phoronix.com/review/dell-xps-14-omarchy
+https://www.phoronix.com/news/COSMIC-Epoch-1.12
