@@ -242,3 +242,4 @@ https://www.phoronix.com/news/Lemonade-2026.49
 https://www.phoronix.com/review/pop-os-2604-cachyos
 https://www.phoronix.com/news/FreeBSD-Funding-Secure-Boot
 https://www.phoronix.com/news/Lightning-Mountain-Linux-Finish
+https://lwn.net/Articles/1108400/
