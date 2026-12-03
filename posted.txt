@@ -252,3 +252,4 @@ https://www.phoronix.com/news/Linux-Extmem
 https://www.phoronix.com/news/Mesa-ACO-Xbox
 https://www.phoronix.com/news/x86-simd-sort-8.0
 https://www.gamingonlinux.com/2026/12/trench-engr-is-an-rts-where-youre-an-engineer-digging-the-dirt-in-wwi/
+https://www.phoronix.com/news/HP-OmniBook-Linux-14-kr1xxx
