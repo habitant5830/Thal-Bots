@@ -248,3 +248,7 @@ https://www.gamingonlinux.com/2026/12/duck-detective-devs-knives-out-inspired-my
 https://www.gamingonlinux.com/2026/12/state-of-decay-3-comes-to-early-access-in-march-2027/
 https://www.gamingonlinux.com/2026/12/neon-quarry-is-a-3d-brick-breaker-incremental-with-stanley-parable-style-narration/
 https://www.gamingonlinux.com/2026/12/after-steam-next-fest-cancellation-indie-store-itch-io-is-going-to-run-their-own/
+https://www.phoronix.com/news/Linux-Extmem
+https://www.phoronix.com/news/Mesa-ACO-Xbox
+https://www.phoronix.com/news/x86-simd-sort-8.0
+https://www.gamingonlinux.com/2026/12/trench-engr-is-an-rts-where-youre-an-engineer-digging-the-dirt-in-wwi/
