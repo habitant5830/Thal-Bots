@@ -258,3 +258,4 @@ https://www.phoronix.com/news/Intel-Display-Linux-Driver
 https://lwn.net/Articles/1109473/
 https://lwn.net/Articles/1111407/
 https://www.gamingonlinux.com/2026/12/broken-sword-the-smoking-mirror-reforged-set-to-arrive-january-21-2027/
+https://www.phoronix.com/news/Inkscape-1.5-Alpha
