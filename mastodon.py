@@ -1,117 +1,407 @@
+import logging
 import os
-import requests
-import feedparser
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
-
-# import .env
-from dotenv import load_dotenv
-load_dotenv()
-
 from pathlib import Path
 
-instance = os.environ["MASTODON_INSTANCE"]
-token = os.environ["MASTODON_TOKEN"]
-headers = {"Authorization": f"Bearer {token}"}
+import feedparser
+import requests
+from dotenv import load_dotenv
 
-# reverse strip
-instance = instance.rstrip('/')
+import time
+
+
+# Configuration
+
+
+load_dotenv()
 
 FEEDS = [
     "https://www.omgubuntu.co.uk/feed",
-    "https://www.phoronix.com/rss.php",       
-    "https://lwn.net/headlines/newrss",              
-    "https://www.gamingonlinux.com/article_rss.php",                
-    "https://archlinux.org/feeds/news/",           
+    "https://www.phoronix.com/rss.php",
+    "https://lwn.net/headlines/newrss",
+    "https://www.gamingonlinux.com/article_rss.php",
+    "https://archlinux.org/feeds/news/",
     "https://bits.debian.org/feeds/atom.xml",
-    "https://fedoramagazine.org/feed/"
+    "https://fedoramagazine.org/feed/",
 ]
 
-oversize_skips = 0
-posted_skips = 0
-success_posts = 0
+DATABASE_PATH = Path(os.getenv("DATABASE_PATH", "bot.db"))
+FEED_TIMEOUT = int(os.getenv("FEED_TIMEOUT", "20"))
+MASTODON_TIMEOUT = int(os.getenv("MASTODON_TIMEOUT", "15"))
+MAX_STATUS_LENGTH = int(os.getenv("MAX_STATUS_LENGTH", "500"))
+POSTING_WINDOW_HOURS = int(os.getenv("POSTING_WINDOW_HOURS", "24"))
 
-posted_file = Path("posted.txt")
-seen = set()
 
-if posted_file.exists():
-    seen = set(posted_file.read_text(encoding="utf-8").splitlines())
-    
-cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
 
-for url in FEEDS:
-    d = feedparser.parse(url)
+# Logging and configuration validation
 
-    # Temporary diagnostic prints
-    '''print(url)
-    print(getattr(d, "status", None))
-    print(len(d.entries))
-    print(d.bozo)'''
 
-    for entry in d.entries:
-        publish_date = entry.get("published") or entry.get("updated")
+def configure_logging():
+    logging.basicConfig(
+        level=os.getenv("LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s [%(levelname)s] %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+
+
+def get_mastodon_config():
+    instance = os.getenv("MASTODON_INSTANCE", "").strip().rstrip("/")
+    token = os.getenv("MASTODON_TOKEN", "").strip()
+
+    if not instance or not token:
+        raise RuntimeError(
+            "MASTODON_INSTANCE and MASTODON_TOKEN must be configured."
+        )
+
+    return instance, {"Authorization": f"Bearer {token}"}
+
+# Database
+def get_database_connection():
+    DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(DATABASE_PATH, timeout=30)
+    connection.execute("PRAGMA journal_mode=WAL")
+    connection.execute("PRAGMA busy_timeout = 30000")
+    return connection
+
+
+def initialize_database(connection):
+    with connection:
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS posted_links (
+                link TEXT PRIMARY KEY,
+                posted_at TEXT NOT NULL,
+                state TEXT NOT NULL DEFAULT 'posted'
+            )
+            """
+        )
+
+        columns = {
+            row[1]
+            for row in connection.execute("PRAGMA table_info(posted_links)")
+        }
+
+        if "state" not in columns:
+            connection.execute(
+                "ALTER TABLE posted_links "
+                "ADD COLUMN state TEXT NOT NULL DEFAULT 'posted'"
+            )
+
+def reserve_link(connection, link):
+    cursor = connection.execute(
+        """
+        INSERT OR IGNORE INTO posted_links (link, posted_at, state)
+        VALUES (?, ?, 'pending')
+        """,
+        (link, datetime.now(timezone.utc).isoformat()),
+    )
+    connection.commit()
+    return cursor.rowcount == 1
+
+
+def mark_as_posted(connection, link):
+    connection.execute(
+        """
+        UPDATE posted_links
+        SET state = 'posted', posted_at = ?
+        WHERE link = ? AND state = 'pending'
+        """,
+        (datetime.now(timezone.utc).isoformat(), link),
+    )
+    connection.commit()
+
+def report_pending_links(connection):
+    pending_links = connection.execute(
+        """
+        SELECT link, posted_at
+        FROM posted_links
+        WHERE state = 'pending'
+        ORDER BY posted_at
+        """
+    ).fetchall()
+
+    if not pending_links:
+        return
+
+    logging.warning(
+        "Found %s unresolved pending publication(s).",
+        len(pending_links),
+    )
+
+    for link, reserved_at in pending_links:
+        logging.warning(
+            "Manual reconciliation required: %s (reserved at %s)",
+            link,
+            reserved_at,
+        )
+
+# Feed handling
+def get_retry_delay(response, attempt):
+    fallback_delay = 2 ** (attempt + 1)
+
+    if response is None:
+        return min(fallback_delay, 60)
+
+    retry_after = response.headers.get("Retry-After")
+
+    if not retry_after:
+        return min(fallback_delay, 60)
+
+    try:
+        delay = int(retry_after)
+    except ValueError:
         try:
-            parsed_publish_date = parsedate_to_datetime(publish_date)
+            retry_date = parsedate_to_datetime(retry_after)
+
+            if retry_date.tzinfo is None:
+                retry_date = retry_date.replace(tzinfo=timezone.utc)
+
+            delay = int(
+                (retry_date - datetime.now(timezone.utc)).total_seconds()
+            )
+
+        except (TypeError, ValueError, OverflowError):
+            delay = fallback_delay
+
+    return min(max(delay, 0), 60)
+
+def fetch_feed(url, session, max_retries=3):
+    for attempt in range(max_retries + 1):
+        try:
+            response = session.get(url, timeout=FEED_TIMEOUT)
+            response.raise_for_status()
+            break
+
+        except requests.RequestException as exc:
+            status_code = getattr(exc.response, "status_code", None)
+
+            retryable = (
+                status_code is None
+                or status_code == 429
+                or status_code >= 500
+            )
+
+            if not retryable:
+                logging.error(
+                    "Permanent HTTP error for %s: %s",
+                    url,
+                    exc,
+                )
+                return None
+
+            if attempt == max_retries:
+                logging.error(
+                    "Failed to fetch %s after %s attempts: %s",
+                    url,
+                    max_retries + 1,
+                    exc,
+                )
+                return None
+
+            delay = get_retry_delay(exc.response, attempt)
+
+            logging.warning(
+                "Temporary feed failure (%s/%s): %s. Retrying in %s seconds.",
+                attempt + 1,
+                max_retries + 1,
+                url,
+                delay,
+            )
+
+            time.sleep(delay)
+
+    parsed_feed = feedparser.parse(response.content)
+
+    if parsed_feed.bozo:
+        logging.warning(
+            "Feed parser reported a problem for %s: %s",
+            url,
+            parsed_feed.bozo_exception,
+        )
+
+    return parsed_feed
+
+
+def parse_publication_date(entry):
+    parsed_tuple = entry.get("published_parsed") or entry.get("updated_parsed")
+    if parsed_tuple:
+        return datetime(*parsed_tuple[:6], tzinfo=timezone.utc)
+
+    date_text = entry.get("published") or entry.get("updated")
+    if not date_text:
+        return None
+
+    try:
+        parsed_date = parsedate_to_datetime(date_text)
+    except (TypeError, ValueError, OverflowError):
+        try:
+            parsed_date = datetime.fromisoformat(date_text.replace("Z", "+00:00"))
         except (TypeError, ValueError):
-            try:
-                parsed_publish_date = datetime.fromisoformat(publish_date)
-            except (TypeError, ValueError):
-                continue
-        
-        if parsed_publish_date.tzinfo is None:
-            parsed_publish_date = parsed_publish_date.replace(tzinfo=timezone.utc)
+            return None
 
-        if parsed_publish_date < cutoff:
+    if parsed_date.tzinfo is None:
+        parsed_date = parsed_date.replace(tzinfo=timezone.utc)
+
+    return parsed_date.astimezone(timezone.utc)
+
+
+def get_recent_entries(parsed_feed, cutoff):
+    for entry in parsed_feed.entries:
+        published_at = parse_publication_date(entry)
+        if published_at is None:
+            logging.debug("Skipping entry without a usable publication date.")
             continue
+        if published_at >= cutoff:
+            yield entry
+
+
+
+# Post formatting
+
+
+def extract_hashtags(entry):
+    hashtags = []
+    for tag in entry.get("tags", []):
+        raw_term = tag.get("term", "")
+        cleaned_term = "".join(char for char in raw_term if char.isalnum())
+        if cleaned_term:
+            hashtags.append(f"#{cleaned_term}")
+    return hashtags
+
+
+def format_status(entry):
+    title = entry.get("title", "No title").strip()
+    link = entry.get("link", "").strip()
+    if not link:
+        return None
+
+    lines = [title, link]
+    hashtags = extract_hashtags(entry)
+    if hashtags:
+        lines.append(" ".join(hashtags))
+
+    return "\n".join(lines)
+
+# Mastodon API
+def publish_status(status, instance, headers, session):
+    endpoint = f"{instance}/api/v1/statuses"
+    payload = {"status": status, "visibility": "public"}
+
+    try:
+        response = session.post(
+            endpoint,
+            headers=headers,
+            data=payload,
+            timeout=MASTODON_TIMEOUT,
+        )
+        response.raise_for_status()
+
+    except requests.RequestException as exc:
+        status_code = (
+            exc.response.status_code
+            if exc.response is not None
+            else None
+        )
+
+        if status_code is not None and 400 <= status_code < 500:
+            logging.error("Mastodon rejected the publication: %s", exc)
+            return False
+
+        logging.error("Publication outcome is uncertain: %s", exc)
+        return None
+
+    return True
+
+# Application
+def process_feed(url, instance, headers, session, connection, cutoff, stats):
+    parsed_feed = fetch_feed(url, session)
+    if parsed_feed is None:
+        stats["feed_errors"] += 1
+        return
+
+    logging.info("Fetched %s entries from %s", len(parsed_feed.entries), url)
+
+    for entry in get_recent_entries(parsed_feed, cutoff):
+        status = format_status(entry)
+        if status is None:
+            stats["invalid_entries"] += 1
+            continue
+
+        link = entry.get("link", "").strip()
+
+        if len(status) > MAX_STATUS_LENGTH:
+            stats["oversize_skips"] += 1
+            logging.info("Skipping over-limit post: %s", link)
+            continue
+
+        if not reserve_link(connection, link):
+            stats["duplicate_skips"] += 1
+            logging.debug("Skipping previously reserved or posted link: %s", link)
+            continue
+
+        result = publish_status(status, instance, headers, session)
+
+        if result is True:
+            mark_as_posted(connection, link)
+            stats["success_posts"] += 1
+            logging.info("Published: %s", link)
+
+        elif result is False:
+            connection.execute(
+                "DELETE FROM posted_links WHERE link = ? AND state = 'pending'",
+                (link,),
+            )
+            connection.commit()
+            stats["failed_posts"] += 1
+            logging.warning("Reservation released after API rejection: %s", link)
+
         else:
-            # Extracting details from entry
-            title = entry.get("title", "No title")
-            link = entry.get("link", "")
-            tags = entry.get("tags", [])
+            stats["failed_posts"] += 1
+            logging.warning(
+                "Keeping reservation because publication outcome is uncertain: %s",
+                link,
+            )
 
-            # De-duplicate link
-            if not link or link in seen:
-                posted_skips = posted_skips + 1
-                print("Skipping already posted link.")
-                continue
+def main():
+    configure_logging()
+    instance, headers = get_mastodon_config()
 
-            # Curating hashtags
-            hashtags = []
-            for tag_item in tags:
-                raw_term = tag_item.get("term", "")
-                cleaned = "".join(ch for ch in raw_term if ch.isalnum())
-                if len(cleaned) != 0:
-                    hashtags.append(f"#{cleaned}")
+    connection = get_database_connection()
 
-            status_text = f"{title}\n{link}"
-            
-            # Creating tag lines (Actual Hashtag)
-            tag_line = " ".join(hashtags)
-            if tag_line:
-                # Executes if hashtags present
-                status_text = f"{title}\n{link}\n{tag_line}"
-            else:
-                status_text = f"{title}\n{link}"
+    try:
+        initialize_database(connection)
+        report_pending_links(connection)
 
-            # Check mastodon character limit match
-            if len(status_text) > 500:
-                oversize_skips = oversize_skips + 1
-                print("Post contains more than 500 characters")
-                continue
-            else:
-                payload = {"status": status_text, "visibility": "public"}
-                try:
-                    response = requests.post(f"{instance}/api/v1/statuses", headers=headers, data=payload, timeout=10)
-                    response.raise_for_status()
-                except requests.RequestException as exc:
-                    print(f"Failed to post {link}: {exc}")
-                    continue
-                seen.add(link)
-                success_posts = success_posts + 1
-                # write into posted.txt
-                with posted_file.open("a", encoding="utf-8") as f:
-                    f.write(f"{link}\n")
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=POSTING_WINDOW_HOURS)
 
-print("No. of posts skipped that exceeds mastodon character limit: ",oversize_skips)
-print("No. of duplicate posts skipped: ",posted_skips)
-print("No. of posts successfully posted: ",success_posts)
+        stats = {
+            "success_posts": 0,
+            "duplicate_skips": 0,
+            "oversize_skips": 0,
+            "invalid_entries": 0,
+            "failed_posts": 0,
+            "feed_errors": 0,
+        }
+
+        with requests.Session() as session:
+            for feed_url in FEEDS:
+                process_feed(
+                    feed_url,
+                    instance,
+                    headers,
+                    session,
+                    connection,
+                    cutoff,
+                    stats,
+                )
+
+        logging.info("Run summary: %s", stats)
+
+    finally:
+        connection.close()
+
+
+if __name__ == "__main__":
+    main()
