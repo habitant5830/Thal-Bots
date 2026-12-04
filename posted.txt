@@ -264,3 +264,5 @@ https://www.phoronix.com/review/hp-zbook-ultra-g1a-2026
 https://www.phoronix.com/news/memtest86-9.10
 https://www.phoronix.com/news/Alpine-Linux-3.25
 https://lwn.net/Articles/1111447/
+https://www.phoronix.com/news/AWS-Core-Scheduling-Beyond-SMT
+https://www.phoronix.com/news/OpenZFS-2.4.5-Released
