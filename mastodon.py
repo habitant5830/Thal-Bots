@@ -1,4 +1,5 @@
 import logging
+import re
 import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -24,7 +25,6 @@ FEEDS = [
     "https://www.gamingonlinux.com/article_rss.php",
     "https://archlinux.org/feeds/news/",
     "https://bits.debian.org/feeds/atom.xml",
-    "https://fedoramagazine.org/feed/",
 ]
 
 DATABASE_PATH = Path(os.getenv("DATABASE_PATH", "bot.db"))
@@ -261,24 +261,109 @@ def get_recent_entries(parsed_feed, cutoff):
 # Post formatting
 
 
-def extract_hashtags(entry):
-    hashtags = []
+def get_trending_hashtags(instance, headers, session):
+    endpoint = f"{instance}/api/v1/trends/tags"
+
+    try:
+        response = session.get(
+            endpoint,
+            headers=headers,
+            params={"limit": 20},
+            timeout=10,
+        )
+        response.raise_for_status()
+
+        return [
+            item["name"]
+            for item in response.json()
+            if item.get("name")
+        ]
+
+    except (requests.RequestException, ValueError, KeyError) as exc:
+        logging.warning("Could not fetch trending hashtags: %s", exc)
+        return []
+
+
+def extract_hashtags(entry, trending_hashtags=None):
+    content = " ".join([
+        entry.get("title", ""),
+        entry.get("summary", ""),
+        entry.get("description", ""),
+    ]).lower()
+
+    topic_rules = {
+        "kernel": ["kernel", "linux kernel"],
+        "Wayland": ["wayland"],
+        "Xorg": ["xorg", "x11"],
+        "Gaming": ["gaming", "game", "steam"],
+        "Proton": ["proton", "ge-proton"],
+        "Firefox": ["firefox"],
+        "Privacy": ["privacy", "tracking"],
+        "Security": ["security", "vulnerability"],
+        "GNOME": ["gnome"],
+        "KDE": ["kde plasma", "kde"],
+        "Debian": ["debian"],
+        "ArchLinux": ["arch linux", "archlinux"],
+        "Ubuntu": ["ubuntu"],
+        "Fedora": ["fedora"],
+        "OpenSource": ["open source", "opensource"],
+    }
+
+    hashtags = ["#Linux", "#OpenSource"]
+
+    trending_hashtags = trending_hashtags or []
+
+    for hashtag, keywords in topic_rules.items():
+        if any(keyword in content for keyword in keywords):
+            tag = f"#{hashtag}"
+            if tag not in hashtags:
+                hashtags.append(tag)
+
+    
     for tag in entry.get("tags", []):
         raw_term = tag.get("term", "")
-        cleaned_term = "".join(char for char in raw_term if char.isalnum())
+        cleaned_term = "".join(
+            char for char in raw_term if char.isalnum()
+        )
+
         if cleaned_term:
-            hashtags.append(f"#{cleaned_term}")
-    return hashtags
+            hashtag = f"#{cleaned_term}"
+            if hashtag.lower() not in [item.lower() for item in hashtags]:
+                hashtags.append(hashtag)
+
+    for trend in trending_hashtags:
+        cleaned_trend = "".join(
+            char for char in trend if char.isalnum()
+        )
+
+        trend_words = re.sub(
+            r"(?<=[a-z0-9])(?=[A-Z])",
+            " ",
+            trend
+        ).lower()
+
+        if trend_words and re.search(
+            rf"(?<!\w){re.escape(trend_words)}(?!\w)",
+            content
+        ):
+            hashtag = f"#{cleaned_trend}"
+
+            if hashtag.lower() not in [item.lower() for item in hashtags]:
+                hashtags.append(hashtag)
+
+                    
+    return hashtags[:5]
 
 
-def format_status(entry):
+
+def format_status(entry, trending_hashtags=None):
     title = entry.get("title", "No title").strip()
     link = entry.get("link", "").strip()
     if not link:
         return None
 
     lines = [title, link]
-    hashtags = extract_hashtags(entry)
+    hashtags = extract_hashtags(entry, trending_hashtags)
     if hashtags:
         lines.append(" ".join(hashtags))
 
@@ -315,7 +400,7 @@ def publish_status(status, instance, headers, session):
     return True
 
 # Application
-def process_feed(url, instance, headers, session, connection, cutoff, stats):
+def process_feed(url, instance, headers, session, connection, cutoff, stats, trending_hashtags):
     parsed_feed = fetch_feed(url, session)
     if parsed_feed is None:
         stats["feed_errors"] += 1
@@ -324,7 +409,7 @@ def process_feed(url, instance, headers, session, connection, cutoff, stats):
     logging.info("Fetched %s entries from %s", len(parsed_feed.entries), url)
 
     for entry in get_recent_entries(parsed_feed, cutoff):
-        status = format_status(entry)
+        status = format_status(entry, trending_hashtags)
         if status is None:
             stats["invalid_entries"] += 1
             continue
@@ -386,6 +471,14 @@ def main():
         }
 
         with requests.Session() as session:
+            trending_hashtags = get_trending_hashtags(
+                instance, headers, session
+            )
+            logging.info(
+                "Fetched %s trending hashtags.",
+                len(trending_hashtags),
+            )
+
             for feed_url in FEEDS:
                 process_feed(
                     feed_url,
@@ -395,6 +488,7 @@ def main():
                     connection,
                     cutoff,
                     stats,
+                    trending_hashtags,
                 )
 
         logging.info("Run summary: %s", stats)
