@@ -98,26 +98,12 @@ def is_older_than_window(article):
 
 
 def should_skip_article(article):
-    """Apply duplicate, subscription and age filters."""
+    """Apply age, subscription and duplicate filters."""
 
     canonical_url = normalize_url(article.url)
     title = article.title or "Untitled article"
 
-    if article_exists("lemmy", canonical_url):
-        logging.info("Skipping duplicate: %s", title)
-        return True
-
-    if "[$]" in title or "Weekly Edition" in title:
-        logging.info("Skipping subscription/weekly article: %s", title)
-
-        record_article(
-            "lemmy",
-            canonical_url,
-            normalize_title(title),
-            "expired",
-        )
-        return True
-
+    # Reject old articles first.
     if is_older_than_window(article):
         logging.info("Skipping old article: %s", title)
 
@@ -129,8 +115,24 @@ def should_skip_article(article):
         )
         return True
 
-    return False
+    # Skip subscription/weekly articles.
+    if "[$]" in title or "Weekly Edition" in title:
+        logging.info("Skipping subscription/weekly article: %s", title)
 
+        record_article(
+            "lemmy",
+            canonical_url,
+            normalize_title(title),
+            "expired",
+        )
+        return True
+
+    # Check previously processed articles.
+    if article_exists("lemmy", canonical_url):
+        logging.info("Skipping duplicate: %s", title)
+        return True
+
+    return False
 
 def publish_article(title, link, source):
     """Publish one article to the configured Lemmy community."""
