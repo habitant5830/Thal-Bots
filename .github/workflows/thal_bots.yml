@@ -1,0 +1,251 @@
+name: Thal Bots
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: thal-bots
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Thal Bots
+        uses: actions/checkout@v4
+
+      - name: Checkout private state repository
+        id: state_checkout
+        uses: actions/checkout@v4
+        with:
+          repository: habitant5830/Thal-Bot-State
+          ref: main
+          path: state-repo
+          token: ${{ secrets.STATE_REPO_TOKEN }}
+
+      - name: Restore databases
+        run: |
+          mkdir -p data
+
+          for database in mastodon.db lemmy.db telegram.db; do
+            if [ -f "state-repo/data/$database" ]; then
+              cp "state-repo/data/$database" "data/$database"
+              echo "Restored $database"
+            else
+              echo "No existing $database found; it will be initialized."
+            fi
+          done
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Prepare all publishers
+        env:
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          POSTING_WINDOW_HOURS: "24"
+
+          MASTODON_INSTANCE: ${{ secrets.MASTODON_INSTANCE }}
+          MASTODON_TOKEN: ${{ secrets.MASTODON_TOKEN }}
+          MASTODON_PUBLISH_ENABLED: ${{ vars.MASTODON_PUBLISH_ENABLED }}
+          MASTODON_DRY_RUN: ${{ vars.MASTODON_PUBLISH_ENABLED != 'true' }}
+          MASTODON_ALLOW_PUBLISH: ${{ vars.MASTODON_PUBLISH_ENABLED == 'true' }}
+
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_DRY_RUN: "false"
+          TELEGRAM_ALLOW_PUBLISH: "true"
+
+          LEMMY_INSTANCE: ${{ secrets.LEMMY_INSTANCE }}
+          JWT_TOKEN: ${{ secrets.JWT_TOKEN }}
+          COMMUNITY_ID: ${{ secrets.COMMUNITY_ID }}
+          LEMMY_PUBLISH_ENABLED: ${{ vars.LEMMY_PUBLISH_ENABLED }}
+          DRY_RUN: "false"
+          ALLOW_PUBLISH: "false"
+
+        run: python main.py prepare
+
+      - name: Validate and persist reservations before publishing
+        if: success()
+        run: |
+          python - <<'PY'
+          import sqlite3
+          from pathlib import Path
+
+          databases = [
+              "mastodon.db",
+              "lemmy.db",
+              "telegram.db",
+          ]
+
+          for name in databases:
+              path = Path("data") / name
+
+              if not path.exists():
+                  continue
+
+              connection = sqlite3.connect(path)
+
+              checkpoint = connection.execute(
+                  "PRAGMA wal_checkpoint(TRUNCATE)"
+              ).fetchone()
+
+              if checkpoint[0] != 0:
+                  connection.close()
+                  raise RuntimeError(
+                      f"WAL checkpoint failed for {name}: {checkpoint}"
+                  )
+
+              result = connection.execute(
+                  "PRAGMA integrity_check"
+              ).fetchone()[0]
+
+              connection.close()
+
+              if result != "ok":
+                  raise RuntimeError(
+                      f"Database integrity check failed for {name}: {result}"
+                  )
+
+              print(f"[OK] {name}: checkpointed and verified.")
+          PY
+
+          mkdir -p state-repo/data
+          cp data/*.db state-repo/data/
+
+          cd state-repo
+
+          git config user.name "Thal Bots"
+          git config user.email "thal-bots@users.noreply.github.com"
+
+          git add data/*.db
+
+          if git diff --cached --quiet; then
+            echo "No database changes to save."
+            exit 0
+          fi
+
+          git commit -m "Update publisher databases"
+
+          for attempt in 1 2 3; do
+            if git push origin main; then
+              echo "Database state saved successfully."
+              exit 0
+            fi
+
+            echo "Push attempt $attempt failed. Rebasing..."
+
+            git pull --rebase origin main || {
+              git rebase --abort || true
+              exit 1
+            }
+          done
+
+          echo "Unable to persist database state."
+          exit 1
+
+      - name: Publish reserved Lemmy articles
+        if: success() && vars.LEMMY_PUBLISH_ENABLED == 'true'
+        env:
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          LEMMY_PUBLISH_ENABLED: ${{ vars.LEMMY_PUBLISH_ENABLED }}
+          LEMMY_INSTANCE: ${{ secrets.LEMMY_INSTANCE }}
+          JWT_TOKEN: ${{ secrets.JWT_TOKEN }}
+          COMMUNITY_ID: ${{ secrets.COMMUNITY_ID }}
+          DRY_RUN: "false"
+          ALLOW_PUBLISH: "true"
+        run: python main.py publish
+
+      - name: Save final database state
+        if: always() && steps.state_checkout.outcome == 'success'
+        run: |
+          python - <<'PY'
+          import sqlite3
+          from pathlib import Path
+
+          databases = [
+              "mastodon.db",
+              "lemmy.db",
+              "telegram.db",
+          ]
+
+          for name in databases:
+              path = Path("data") / name
+
+              if not path.exists():
+                  continue
+
+              connection = sqlite3.connect(path)
+
+              checkpoint = connection.execute(
+                  "PRAGMA wal_checkpoint(TRUNCATE)"
+              ).fetchone()
+
+              if checkpoint[0] != 0:
+                  connection.close()
+                  raise RuntimeError(
+                      f"WAL checkpoint failed for {name}: {checkpoint}"
+                  )
+
+              result = connection.execute(
+                  "PRAGMA integrity_check"
+              ).fetchone()[0]
+
+              connection.close()
+
+              if result != "ok":
+                  raise RuntimeError(
+                      f"Database integrity check failed for {name}: {result}"
+                  )
+
+              print(f"[OK] {name}: checkpointed and verified.")
+          PY
+
+          mkdir -p state-repo/data
+
+          for database in mastodon.db lemmy.db telegram.db; do
+            if [ -f "data/$database" ]; then
+              cp "data/$database" "state-repo/data/$database"
+            fi
+          done
+
+          cd state-repo
+
+          git config user.name "Thal Bots"
+          git config user.email "thal-bots@users.noreply.github.com"
+
+          git add data/*.db
+
+          if git diff --cached --quiet; then
+            echo "No final database changes to save."
+            exit 0
+          fi
+
+          git commit -m "Save final publisher state"
+
+          for attempt in 1 2 3; do
+            if git push origin main; then
+              echo "Final database state saved successfully."
+              exit 0
+            fi
+
+            echo "Push attempt $attempt failed. Rebasing..."
+
+            git pull --rebase origin main || {
+              git rebase --abort || true
+              exit 1
+            }
+          done
+
+          echo "Unable to save final database state."
+          exit 1
