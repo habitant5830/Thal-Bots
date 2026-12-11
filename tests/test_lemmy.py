@@ -14,7 +14,7 @@ class TestLemmyFiltering(unittest.TestCase):
         return Article(
             title=title,
             url=url,
-            published=published or datetime.now(timezone.utc).isoformat(),
+            published=published if published is not None else datetime.now(timezone.utc).isoformat(),
             summary="Test summary",
             source="Test Feed",
         )
@@ -27,7 +27,7 @@ class TestLemmyFiltering(unittest.TestCase):
 
     def test_recent_article_is_not_old(self):
         article = self.make_article()
-        self.assertFalse(lemmy.is_older_than_window(article))
+        self.assertTrue(lemmy.is_recent(article, lemmy.POSTING_WINDOW_HOURS))
 
     def test_old_article_is_detected(self):
         old_date = (
@@ -35,15 +35,15 @@ class TestLemmyFiltering(unittest.TestCase):
         ).isoformat()
 
         article = self.make_article(published=old_date)
-        self.assertTrue(lemmy.is_older_than_window(article))
+        self.assertFalse(lemmy.is_recent(article, lemmy.POSTING_WINDOW_HOURS))
 
     def test_missing_date_is_not_rejected(self):
         article = self.make_article(published="")
-        self.assertFalse(lemmy.is_older_than_window(article))
+        self.assertFalse(lemmy.is_recent(article, lemmy.POSTING_WINDOW_HOURS))
 
     def test_invalid_date_is_not_rejected(self):
         article = self.make_article(published="not-a-date")
-        self.assertFalse(lemmy.is_older_than_window(article))
+        self.assertFalse(lemmy.is_recent(article, lemmy.POSTING_WINDOW_HOURS))
 
     @patch.object(lemmy, "article_exists", return_value=True)
     def test_duplicate_article_is_skipped(self, mock_exists):

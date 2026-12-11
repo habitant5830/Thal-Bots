@@ -1,9 +1,9 @@
 
+import os
 import sqlite3
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-import shutil
-import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -53,7 +53,9 @@ CREATE TABLE bot_state (
 
 
 def timestamp_to_unix(value):
-    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    parsed = datetime.fromisoformat(
+        value.replace("Z", "+00:00")
+    )
 
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
@@ -65,13 +67,17 @@ def check_integrity(db):
     result = db.execute("PRAGMA integrity_check").fetchone()[0]
 
     if result != "ok":
-        raise RuntimeError(f"SQLite integrity check failed: {result}")
+        raise RuntimeError(
+            f"SQLite integrity check failed: {result}"
+        )
 
 
 def create_backup(source, destination):
     source_db = sqlite3.connect(
-        f"file:{source.resolve()}?mode=ro", uri=True
+        f"file:{source.resolve()}?mode=ro",
+        uri=True,
     )
+
     backup_db = sqlite3.connect(destination)
 
     try:
@@ -83,7 +89,11 @@ def create_backup(source, destination):
 
 
 def migrate_mastodon(source, destination):
-    src = sqlite3.connect(f"file:{source.resolve()}?mode=ro", uri=True)
+    src = sqlite3.connect(
+        f"file:{source.resolve()}?mode=ro",
+        uri=True,
+    )
+
     dst = sqlite3.connect(destination)
 
     try:
@@ -97,7 +107,9 @@ def migrate_mastodon(source, destination):
 
         for link, posted_at, state in rows:
             if state != "posted":
-                raise RuntimeError(f"Unexpected Mastodon state: {state}")
+                raise RuntimeError(
+                    f"Unexpected Mastodon state: {state}"
+                )
 
             dst.execute("""
                 INSERT INTO processed_articles
@@ -118,6 +130,7 @@ def migrate_mastodon(source, destination):
             )
 
         check_integrity(dst)
+
         return {"processed_articles": actual}
 
     finally:
@@ -126,7 +139,11 @@ def migrate_mastodon(source, destination):
 
 
 def migrate_telegram(source, destination):
-    src = sqlite3.connect(f"file:{source.resolve()}?mode=ro", uri=True)
+    src = sqlite3.connect(
+        f"file:{source.resolve()}?mode=ro",
+        uri=True,
+    )
+
     dst = sqlite3.connect(destination)
 
     try:
@@ -163,6 +180,7 @@ def migrate_telegram(source, destination):
             )
 
         check_integrity(dst)
+
         return {"processed_articles": actual}
 
     finally:
@@ -171,7 +189,11 @@ def migrate_telegram(source, destination):
 
 
 def migrate_lemmy(source, destination):
-    src = sqlite3.connect(f"file:{source.resolve()}?mode=ro", uri=True)
+    src = sqlite3.connect(
+        f"file:{source.resolve()}?mode=ro",
+        uri=True,
+    )
+
     dst = sqlite3.connect(destination)
 
     try:
@@ -232,6 +254,7 @@ def migrate_lemmy(source, destination):
             )
 
         check_integrity(dst)
+
         return actual
 
     finally:
@@ -239,82 +262,152 @@ def migrate_lemmy(source, destination):
         dst.close()
 
 
+def validate_sources():
+    for name, source in SOURCES.items():
+        if not source.is_file():
+            raise FileNotFoundError(source)
+
+        db = sqlite3.connect(
+            f"file:{source.resolve()}?mode=ro",
+            uri=True,
+        )
+
+        try:
+            check_integrity(db)
+        finally:
+            db.close()
+
+
+def create_temporary_file(directory, prefix, suffix=".db"):
+    fd, filename = tempfile.mkstemp(
+        prefix=prefix,
+        suffix=suffix,
+        dir=directory,
+    )
+
+    os.close(fd)
+
+    return Path(filename)
+
+
+def create_all_backups():
+    created_backups = []
+
+    try:
+        for name, source in SOURCES.items():
+            temporary_backup = create_temporary_file(
+                BACKUPS[name].parent,
+                f"{name}-backup-",
+            )
+
+            try:
+                create_backup(source, temporary_backup)
+                temporary_backup.replace(BACKUPS[name])
+                created_backups.append(BACKUPS[name])
+
+            except Exception:
+                temporary_backup.unlink(missing_ok=True)
+                raise
+
+    except Exception:
+        print("\nBackup creation failed.")
+        print("Any completed backups have been retained.")
+        raise
+
+    return created_backups
+
+
+def migrate_all():
+    temporary_outputs = {}
+    installed_outputs = []
+    results = {}
+
+    try:
+        # Build and validate every database before installation.
+        for name, source in SOURCES.items():
+            temporary_output = create_temporary_file(
+                OUTPUTS[name].parent,
+                f"{name}-migration-",
+            )
+
+            temporary_outputs[name] = temporary_output
+
+            if name == "mastodon":
+                results[name] = migrate_mastodon(
+                    source,
+                    temporary_output,
+                )
+
+            elif name == "lemmy":
+                results[name] = migrate_lemmy(
+                    source,
+                    temporary_output,
+                )
+
+            elif name == "telegram":
+                results[name] = migrate_telegram(
+                    source,
+                    temporary_output,
+                )
+
+        # Install only after all three migrations succeed.
+        for name in SOURCES:
+            temporary_outputs[name].replace(OUTPUTS[name])
+            installed_outputs.append(OUTPUTS[name])
+
+        return results
+
+    except Exception:
+        # Roll back outputs installed during this migration.
+        for output in reversed(installed_outputs):
+            output.unlink(missing_ok=True)
+
+        raise
+
+    finally:
+        # Remove any remaining temporary databases.
+        for temporary_output in temporary_outputs.values():
+            temporary_output.unlink(missing_ok=True)
+
+
 def main():
     for name in SOURCES:
-        if not SOURCES[name].is_file():
-            raise FileNotFoundError(SOURCES[name])
-
         if BACKUPS[name].exists() or OUTPUTS[name].exists():
             raise FileExistsError(
                 f"{name}: backup or output already exists. "
                 "Nothing was overwritten."
             )
 
-    for directory in (ROOT / "data/backups", ROOT / "data"):
+    for directory in (
+        ROOT / "data/backups",
+        ROOT / "data",
+    ):
         directory.mkdir(parents=True, exist_ok=True)
 
-    # Validate all sources before creating migration outputs.
-    for source in SOURCES.values():
-        db = sqlite3.connect(f"file:{source.resolve()}?mode=ro", uri=True)
-        try:
-            check_integrity(db)
-        finally:
-            db.close()
+    print("Validating source databases...")
+    validate_sources()
 
-    created_backups = []
+    print("Creating original database backups...")
+    create_all_backups()
 
-    try:
-        for name, source in SOURCES.items():
-            create_backup(source, BACKUPS[name])
-            created_backups.append(BACKUPS[name])
+    print("Migrating databases...")
+    results = migrate_all()
 
-        results = {}
+    print("\n========== MIGRATION SUCCESS ==========")
 
-        for name, source in SOURCES.items():
-            fd, temp_name = tempfile.mkstemp(
-                prefix=f"{name}-", suffix=".db", dir=ROOT / "data"
-            )
-            Path(temp_name).unlink()
+    for name, counts in results.items():
+        print(f"\n{name.upper()}")
 
-            try:
-                if name == "mastodon":
-                    results[name] = migrate_mastodon(
-                        source, Path(temp_name)
-                    )
-                elif name == "lemmy":
-                    results[name] = migrate_lemmy(
-                        source, Path(temp_name)
-                    )
-                elif name == "telegram":
-                    results[name] = migrate_telegram(
-                        source, Path(temp_name)
-                    )
+        for table, count in counts.items():
+            print(f"  {table}: {count} rows")
 
-                Path(temp_name).replace(OUTPUTS[name])
+    print("\nBackups:")
+    for path in BACKUPS.values():
+        print(f"  {path}")
 
-            except Exception:
-                Path(temp_name).unlink(missing_ok=True)
-                raise
-
-        print("\n========== MIGRATION SUCCESS ==========")
-
-        for name, counts in results.items():
-            print(f"\n{name.upper()}")
-            for table, count in counts.items():
-                print(f"  {table}: {count} rows")
-
-        print("\nBackups:")
-        for path in BACKUPS.values():
-            print(f"  {path}")
-
-        print("\nMigrated databases:")
-        for path in OUTPUTS.values():
-            print(f"  {path}")
-
-    except Exception:
-        print("\nMigration failed. Original snapshots remain untouched.")
-        print("Any backups already created have been retained.")
-        raise
+    print("\nMigrated databases:")
+    for path in OUTPUTS.values():
+        print(f"  {path}")
 
 
 if __name__ == "__main__":

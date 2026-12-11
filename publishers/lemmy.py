@@ -1,10 +1,7 @@
 
 import os
-import re
 import sys
 import logging
-import unicodedata
-from datetime import datetime, timezone
 
 import requests
 from dotenv import load_dotenv
@@ -19,8 +16,12 @@ from core.database import (
     update_publication_attempt,
 )
 from core.deduplicator import normalize_url
-from core.fetcher import fetch_feed
+from core.articles import normalize_title
+from core.filter import is_recent
+from core.fetcher import fetch_all_feeds
 from core.feeds import FEEDS
+from core.pipeline import configure_logging, create_run_id
+
 
 load_dotenv()
 
@@ -30,20 +31,6 @@ ALLOW_PUBLISH = os.getenv("ALLOW_PUBLISH", "false").lower() == "true"
 MAX_ARTICLES_PER_RUN = 3
 POSTING_WINDOW_HOURS = 24
 LEMMY_TIMEOUT = 15
-
-
-def configure_logging():
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(message)s",
-    )
-
-
-def normalize_title(title):
-    title = unicodedata.normalize("NFKC", title)
-    title = title.casefold()
-    title = re.sub(r"[^\w]+", " ", title)
-    return " ".join(title.split())
 
 
 def get_lemmy_config():
@@ -74,37 +61,13 @@ def get_lemmy_config():
     return instance, token, community_id
 
 
-def is_older_than_window(article):
-    """Skip articles older than the configured posting window."""
-
-    if not article.published:
-        return False
-
-    try:
-        published = datetime.fromisoformat(
-            article.published.replace("Z", "+00:00")
-        )
-
-        if published.tzinfo is None:
-            published = published.replace(tzinfo=timezone.utc)
-
-        age = datetime.now(timezone.utc) - published
-
-        return age.total_seconds() > POSTING_WINDOW_HOURS * 3600
-
-    except (ValueError, TypeError, OverflowError):
-        logging.warning("Could not interpret publication date: %s", article.title)
-        return False
-
-
 def should_skip_article(article):
     """Apply age, subscription and duplicate filters."""
 
     canonical_url = normalize_url(article.url)
     title = article.title or "Untitled article"
 
-    # Reject old articles first.
-    if is_older_than_window(article):
+    if not is_recent(article, POSTING_WINDOW_HOURS):
         logging.info("Skipping old article: %s", title)
 
         record_article(
@@ -115,7 +78,6 @@ def should_skip_article(article):
         )
         return True
 
-    # Skip subscription/weekly articles.
     if "[$]" in title or "Weekly Edition" in title:
         logging.info("Skipping subscription/weekly article: %s", title)
 
@@ -127,12 +89,12 @@ def should_skip_article(article):
         )
         return True
 
-    # Check previously processed articles.
     if article_exists("lemmy", canonical_url):
         logging.info("Skipping duplicate: %s", title)
         return True
 
     return False
+
 
 def publish_article(title, link, source):
     """Publish one article to the configured Lemmy community."""
@@ -175,17 +137,25 @@ def publish_article(title, link, source):
         )
 
     except requests.RequestException as error:
-        logging.error("Lemmy request failed for %s: %s", title, error)
+        logging.error(
+            "Lemmy request failed for %s: %s",
+            title,
+            error,
+        )
 
     return False
 
+
 def collect_articles():
-    """Fetch articles from the shared RSS feeds."""
+    """Fetch raw articles so Lemmy can record expired entries."""
 
-    articles = []
+    articles = fetch_all_feeds()
 
-    for feed_url in FEEDS:
-        articles.extend(fetch_feed(feed_url))
+    logging.info(
+        "Fetched %s articles across %s feeds.",
+        len(articles),
+        len(FEEDS),
+    )
 
     return articles
 
@@ -283,18 +253,19 @@ def publish_reserved(run_id):
                 normalize_title(title),
                 run_id,
             )
+
             posted_count += 1
             logging.info("Publication recorded: %s", title)
 
         else:
-            # Do not retry automatically: the request may have succeeded
-            # even if the response was lost.
+            # Do not automatically retry an uncertain publication.
             update_publication_attempt(
                 "lemmy",
                 url,
                 run_id,
                 "uncertain",
             )
+
             logging.warning(
                 "Outcome uncertain; automatic retry prohibited: %s",
                 title,
@@ -315,8 +286,10 @@ def run(command=None):
         if len(sys.argv) == 1:
             if not DRY_RUN:
                 raise SystemExit(
-                    "Production requires an explicit command: reserve or publish."
+                    "Production requires an explicit command: "
+                    "reserve or publish."
                 )
+
             command = "dry-run"
 
         elif len(sys.argv) == 2:
@@ -324,12 +297,14 @@ def run(command=None):
 
         else:
             raise SystemExit(
-                "Usage: python -m publishers.lemmy [dry-run|reserve|publish]"
+                "Usage: python -m publishers.lemmy "
+                "[dry-run|reserve|publish]"
             )
 
     if command not in ("dry-run", "reserve", "publish"):
         raise SystemExit(
-            "Usage: python -m publishers.lemmy [dry-run|reserve|publish]"
+            "Usage: python -m publishers.lemmy "
+            "[dry-run|reserve|publish]"
         )
 
     if command == "dry-run" and not DRY_RUN:
@@ -340,7 +315,7 @@ def run(command=None):
             "GITHUB_RUN_ID is required for staged execution."
         )
 
-    run_id = os.getenv("GITHUB_RUN_ID")
+    run_id = create_run_id() if command in ("reserve", "publish") else None
 
     logging.info("Starting Lemmy RSS publisher")
     logging.info("Mode: %s", "DRY RUN" if DRY_RUN else "PRODUCTION")

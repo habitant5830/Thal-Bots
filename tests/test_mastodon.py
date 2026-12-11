@@ -156,17 +156,17 @@ class TestMastodonAPI(unittest.TestCase):
 
 class TestMastodonProcessing(unittest.TestCase):
 
-    def make_article(self):
+    def make_article(self, number=1):
         return Article(
-            title="Linux kernel update",
-            url="https://example.com/news",
+            title=f"Linux kernel update {number}",
+            url=f"https://example.com/news/{number}",
             published="",
             summary="A Linux update",
             source="https://example.com/feed",
         )
 
-    @patch("publishers.mastodon.create_publication_attempt")
-    @patch("publishers.mastodon.complete_publication")
+    @patch("core.pipeline.create_publication_attempt")
+    @patch("core.pipeline.complete_publication")
     @patch("publishers.mastodon.publish_status", return_value=True)
     def test_successful_post(
         self,
@@ -190,8 +190,8 @@ class TestMastodonProcessing(unittest.TestCase):
 
         mock_complete.assert_called_once()
 
-    @patch("publishers.mastodon.create_publication_attempt")
-    @patch("publishers.mastodon.release_publication_attempt")
+    @patch("core.pipeline.create_publication_attempt")
+    @patch("core.pipeline.release_publication_attempt")
     @patch("publishers.mastodon.publish_status", return_value=False)
     def test_rejected_post_releases_reservation(
         self,
@@ -213,8 +213,8 @@ class TestMastodonProcessing(unittest.TestCase):
         self.assertEqual(stats["failed_posts"], 1)
         mock_release.assert_called_once()
 
-    @patch("publishers.mastodon.create_publication_attempt")
-    @patch("publishers.mastodon.update_publication_attempt")
+    @patch("core.pipeline.create_publication_attempt")
+    @patch("core.pipeline.update_publication_attempt")
     @patch("publishers.mastodon.publish_status", return_value=None)
     def test_uncertain_post_keeps_reservation(
         self,
@@ -237,12 +237,12 @@ class TestMastodonProcessing(unittest.TestCase):
 
         mock_update.assert_called_once_with(
             "mastodon",
-            "https://example.com/news",
+            "https://example.com/news/1",
             "test-run",
             "uncertain",
         )
 
-    @patch("publishers.mastodon.create_publication_attempt")
+    @patch("core.pipeline.create_publication_attempt")
     @patch("publishers.mastodon.publish_status")
     def test_duplicate_is_not_published(
         self,
@@ -263,7 +263,45 @@ class TestMastodonProcessing(unittest.TestCase):
         self.assertEqual(stats["duplicate_skips"], 1)
         mock_publish.assert_not_called()
 
-    @patch("publishers.mastodon.create_publication_attempt")
+    @patch("core.pipeline.create_publication_attempt")
+    @patch("core.pipeline.complete_publication")
+    @patch("publishers.mastodon.publish_status", return_value=True)
+    def test_duplicates_do_not_consume_article_limit(
+        self,
+        mock_publish,
+        mock_complete,
+        mock_reserve,
+    ):
+        mock_reserve.side_effect = [
+            False,
+            False,
+            True,
+            True,
+            True,
+        ]
+
+        articles = [
+            self.make_article(number)
+            for number in range(1, 6)
+        ]
+
+        stats = mastodon.process_articles(
+            articles,
+            "https://mastodon.example",
+            {},
+            Mock(),
+            "test-run",
+            [],
+            max_articles=3,
+        )
+
+        self.assertEqual(mock_reserve.call_count, 5)
+        self.assertEqual(mock_publish.call_count, 3)
+        self.assertEqual(mock_complete.call_count, 3)
+        self.assertEqual(stats["duplicate_skips"], 2)
+        self.assertEqual(stats["success_posts"], 3)
+
+    @patch("core.pipeline.create_publication_attempt")
     @patch("publishers.mastodon.publish_status")
     def test_oversized_post_is_skipped(
         self,
@@ -292,31 +330,35 @@ class TestMastodonProcessing(unittest.TestCase):
 
 class TestMastodonSafety(unittest.TestCase):
 
-    @patch("publishers.mastodon.filter_recent_articles")
-    @patch("publishers.mastodon.fetch_feed")
-    @patch("publishers.mastodon.remove_duplicates")
+    def make_article(self):
+        return Article(
+            title="Linux kernel update",
+            url="https://example.com/news",
+            published="",
+            summary="A Linux update",
+            source="https://example.com/feed",
+        )
+
     @patch("publishers.mastodon.process_articles")
-    def test_run_limits_articles_to_three(
+    @patch("publishers.mastodon.collect_articles")
+    def test_run_passes_all_unique_articles(
         self,
+        mock_collect,
         mock_process,
-        mock_duplicates,
-        mock_fetch,
-        mock_recent,
     ):
         articles = [
             self.make_article()
             for _ in range(5)
         ]
 
-        mock_fetch.return_value = articles
-        mock_recent.return_value = articles
-        mock_duplicates.return_value = articles
+        mock_collect.return_value = articles
 
         session_context = MagicMock()
         session_context.__enter__.return_value = Mock()
 
         with (
             patch.object(mastodon, "configure_logging"),
+            patch.object(mastodon, "create_run_id", return_value="test-run"),
             patch.object(mastodon, "MASTODON_DRY_RUN", True),
             patch.object(mastodon, "MASTODON_ALLOW_PUBLISH", False),
             patch.object(
@@ -325,7 +367,6 @@ class TestMastodonSafety(unittest.TestCase):
                 return_value=("https://mastodon.example", {}),
             ),
             patch.object(mastodon, "initialize_database"),
-            patch.object(mastodon, "FEEDS", ["https://example.com/feed"]),
             patch.object(
                 mastodon,
                 "get_trending_hashtags",
@@ -339,21 +380,12 @@ class TestMastodonSafety(unittest.TestCase):
         ):
             mastodon.run()
 
-        processed_articles = mock_process.call_args.args[0]
-
-        self.assertEqual(len(processed_articles), 3)
-
-
-    def make_article(self):
-        return Article(
-            title="Linux kernel update",
-            url="https://example.com/news",
-            published="",
-            summary="A Linux update",
-            source="https://example.com/feed",
+        self.assertEqual(
+            len(mock_process.call_args.args[0]),
+            5,
         )
 
-    @patch("publishers.mastodon.create_publication_attempt")
+    @patch("core.pipeline.create_publication_attempt")
     @patch("publishers.mastodon.publish_status")
     def test_dry_run_never_reserves_or_publishes(
         self,
@@ -381,7 +413,13 @@ class TestMastodonSafety(unittest.TestCase):
         session_context.__enter__.return_value = Mock()
 
         with (
+            patch.object(
+                mastodon,
+                "collect_articles",
+                return_value=[],
+            ),
             patch.object(mastodon, "configure_logging"),
+            patch.object(mastodon, "create_run_id", return_value="test-run"),
             patch.object(mastodon, "MASTODON_DRY_RUN", dry_run),
             patch.object(mastodon, "MASTODON_ALLOW_PUBLISH", allow_publish),
             patch.object(
@@ -390,13 +428,15 @@ class TestMastodonSafety(unittest.TestCase):
                 return_value=("https://mastodon.example", {}),
             ),
             patch.object(mastodon, "initialize_database"),
-            patch.object(mastodon, "FEEDS", []),
             patch.object(
                 mastodon,
                 "get_trending_hashtags",
                 return_value=[],
             ),
-            patch.object(mastodon, "process_articles") as mock_process,
+            patch.object(
+                mastodon,
+                "process_articles",
+            ) as mock_process,
             patch.object(
                 mastodon.requests,
                 "Session",
@@ -418,11 +458,6 @@ class TestMastodonSafety(unittest.TestCase):
         )
 
     def test_both_settings_are_required_to_publish(self):
-        self.assertFalse(
-            self.run_with_settings(False, True)
-        )
-
-    def test_both_settings_disabled_enables_publishing(self):
         self.assertFalse(
             self.run_with_settings(False, True)
         )

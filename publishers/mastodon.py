@@ -2,23 +2,17 @@
 import logging
 import os
 import re
-import unicodedata
-import uuid
 
 import requests
 from dotenv import load_dotenv
 
-from core.database import (
-    initialize_database,
-    create_publication_attempt,
-    complete_publication,
-    update_publication_attempt,
-    release_publication_attempt,
+from core.database import initialize_database
+from core.pipeline import (
+    collect_articles,
+    configure_logging,
+    create_run_id,
+    process_articles as run_pipeline,
 )
-from core.deduplicator import normalize_url, remove_duplicates
-from core.fetcher import fetch_feed
-from core.feeds import FEEDS
-from core.filter import filter_recent_articles
 
 
 load_dotenv()
@@ -35,14 +29,6 @@ MASTODON_DRY_RUN = os.getenv(
 MASTODON_ALLOW_PUBLISH = os.getenv(
     "MASTODON_ALLOW_PUBLISH", "false"
 ).lower() == "true"
-
-
-def configure_logging():
-    logging.basicConfig(
-        level=os.getenv("LOG_LEVEL", "INFO").upper(),
-        format="%(asctime)s [%(levelname)s] %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-    )
 
 
 def get_mastodon_config():
@@ -228,13 +214,6 @@ def publish_status(status, instance, headers, session):
     return True
 
 
-def normalize_title(title):
-    title = unicodedata.normalize("NFKC", title)
-    title = title.casefold()
-    title = re.sub(r"[^\w\s]", " ", title)
-    return " ".join(title.split())
-
-
 def process_articles(
     articles,
     instance,
@@ -243,116 +222,22 @@ def process_articles(
     run_id,
     trending_hashtags,
     dry_run=False,
+    max_articles=MAX_ARTICLES_PER_RUN,
 ):
-    stats = {
-        "success_posts": 0,
-        "dry_run_posts": 0,
-        "duplicate_skips": 0,
-        "oversize_skips": 0,
-        "invalid_entries": 0,
-        "failed_posts": 0,
-    }
+    """Delegate article processing to the shared pipeline."""
 
-    for article in articles:
-        status = format_status(
-            article,
-            trending_hashtags,
-        )
-
-        if status is None:
-            stats["invalid_entries"] += 1
-            continue
-
-        if len(status) > MAX_STATUS_LENGTH:
-            stats["oversize_skips"] += 1
-            logging.info(
-                "Skipping over-limit post: %s",
-                article.url,
-            )
-            continue
-
-        canonical_url = normalize_url(article.url)
-
-        if not canonical_url:
-            stats["invalid_entries"] += 1
-            continue
-
-        if dry_run:
-            stats["dry_run_posts"] += 1
-            logging.info(
-                "[DRY RUN] Eligible post: %s",
-                canonical_url,
-            )
-            continue
-
-        normalized_title = normalize_title(
-            article.title or ""
-        )
-
-        reserved = create_publication_attempt(
-            "mastodon",
-            canonical_url,
-            normalized_title,
-            article.source,
-            run_id,
-            article.title or "",
-        )
-
-        if not reserved:
-            stats["duplicate_skips"] += 1
-            logging.debug(
-                "Skipping previously processed or reserved article: %s",
-                canonical_url,
-            )
-            continue
-
-        result = publish_status(
-            status,
-            instance,
-            headers,
-            session,
-        )
-
-        if result is True:
-            complete_publication(
-                "mastodon",
-                canonical_url,
-                normalized_title,
-                run_id,
-            )
-
-            stats["success_posts"] += 1
-            logging.info("Published: %s", canonical_url)
-
-        elif result is False:
-            release_publication_attempt(
-                "mastodon",
-                canonical_url,
-                run_id,
-            )
-
-            stats["failed_posts"] += 1
-            logging.warning(
-                "Reservation released after API rejection: %s",
-                canonical_url,
-            )
-
-        else:
-            update_publication_attempt(
-                "mastodon",
-                canonical_url,
-                run_id,
-                "uncertain",
-            )
-
-            stats["failed_posts"] += 1
-            logging.warning(
-                "Keeping reservation because publication outcome "
-                "is uncertain: %s",
-                canonical_url,
-            )
-
-    return stats
+    return run_pipeline(
+        platform="mastodon",
+        articles=articles,
+        publish_function=publish_status,
+        format_function=format_status,
+        run_id=run_id,
+        dry_run=dry_run,
+        max_articles=max_articles,
+        format_args=(trending_hashtags,),
+        publish_args=(instance, headers, session),
+        max_content_length=MAX_STATUS_LENGTH,
+    )
 
 
 def run():
@@ -364,9 +249,7 @@ def run():
     )
 
     if publishing_enabled:
-        logging.warning(
-            "Mastodon publishing is ENABLED."
-        )
+        logging.warning("Mastodon publishing is ENABLED.")
     else:
         logging.info(
             "Mastodon is running in DRY-RUN mode. "
@@ -375,42 +258,13 @@ def run():
 
     instance, headers = get_mastodon_config()
 
-    run_id = (
-        os.getenv("GITHUB_RUN_ID")
-        or uuid.uuid4().hex
-    )
+    run_id = create_run_id()
 
     initialize_database("mastodon")
 
     logging.info("Starting Mastodon publisher.")
 
-    articles = []
-
-    for feed_url in FEEDS:
-        articles.extend(fetch_feed(feed_url))
-
-    logging.info(
-        "Fetched %s articles across %s feeds.",
-        len(articles),
-        len(FEEDS),
-    )
-
-    recent_articles = filter_recent_articles(
-        articles,
-        POSTING_WINDOW_HOURS,
-    )
-
-    unique_articles = remove_duplicates(
-        recent_articles
-    )
-
-    articles_to_process = unique_articles[:MAX_ARTICLES_PER_RUN]
-
-    logging.info(
-        "Recent articles: %s | Unique articles: %s",
-        len(recent_articles),
-        len(unique_articles),
-    )
+    articles = collect_articles(POSTING_WINDOW_HOURS)
 
     with requests.Session() as session:
         trending_hashtags = get_trending_hashtags(
@@ -425,7 +279,7 @@ def run():
         )
 
         stats = process_articles(
-            articles_to_process,
+            articles,
             instance,
             headers,
             session,
