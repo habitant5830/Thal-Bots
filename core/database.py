@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DATABASES = {
     "mastodon": ROOT / "data" / "mastodon.db",
     "lemmy": ROOT / "data" / "lemmy.db",
+    "telegram": ROOT / "data" / "telegram.db",
 }
 
 def get_connection(platform):

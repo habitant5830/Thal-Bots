@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCES = {
     "mastodon": ROOT / "data/source_snapshots/mastodon-production.db",
     "lemmy": ROOT / "data/source_snapshots/lemmy-production.db",
+    "telegram": ROOT / "data/source_snapshots/telegram-production.db",
 }
 
 BACKUPS = {
@@ -114,6 +115,51 @@ def migrate_mastodon(source, destination):
         if actual != expected:
             raise RuntimeError(
                 f"Mastodon count mismatch: {expected} != {actual}"
+            )
+
+        check_integrity(dst)
+        return {"processed_articles": actual}
+
+    finally:
+        src.close()
+        dst.close()
+
+
+def migrate_telegram(source, destination):
+    src = sqlite3.connect(f"file:{source.resolve()}?mode=ro", uri=True)
+    dst = sqlite3.connect(destination)
+
+    try:
+        check_integrity(src)
+        dst.executescript(SCHEMA)
+
+        rows = src.execute("""
+            SELECT link, posted_at, state
+            FROM posted_links
+        """).fetchall()
+
+        for link, posted_at, state in rows:
+            if state != "posted":
+                raise RuntimeError(
+                    f"Unexpected Telegram state: {state}"
+                )
+
+            dst.execute("""
+                INSERT INTO processed_articles
+                (canonical_url, normalized_title, status, processed_at)
+                VALUES (?, '', 'posted', ?)
+            """, (link, timestamp_to_unix(posted_at)))
+
+        dst.commit()
+
+        expected = len(rows)
+        actual = dst.execute(
+            "SELECT COUNT(*) FROM processed_articles"
+        ).fetchone()[0]
+
+        if actual != expected:
+            raise RuntimeError(
+                f"Telegram count mismatch: {expected} != {actual}"
             )
 
         check_integrity(dst)
@@ -235,8 +281,12 @@ def main():
                     results[name] = migrate_mastodon(
                         source, Path(temp_name)
                     )
-                else:
+                elif name == "lemmy":
                     results[name] = migrate_lemmy(
+                        source, Path(temp_name)
+                    )
+                elif name == "telegram":
+                    results[name] = migrate_telegram(
                         source, Path(temp_name)
                     )
 

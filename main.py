@@ -1,7 +1,7 @@
 
 import sys
 
-from publishers import lemmy, mastodon
+from publishers import lemmy, mastodon, telegram
 
 
 def main():
@@ -11,7 +11,8 @@ def main():
             "  python main.py mastodon\n"
             "  python main.py lemmy dry-run\n"
             "  python main.py lemmy reserve\n"
-            "  python main.py lemmy publish"
+            "  python main.py lemmy publish\n"
+            "  python main.py telegram\n"
         )
         raise SystemExit(1)
 
@@ -42,9 +43,17 @@ def main():
 
         lemmy.run(command)
 
+    elif platform == "telegram":
+        if len(sys.argv) != 2:
+            raise SystemExit(
+                "Usage: python main.py telegram"
+            )
+
+        telegram.run()
+
     else:
         raise SystemExit(
-            "Unknown publisher. Choose mastodon or lemmy."
+            "Unknown publisher. Choose mastodon, lemmy, or telegram."
         )
 
 
