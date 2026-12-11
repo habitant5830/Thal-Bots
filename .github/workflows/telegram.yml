@@ -45,8 +45,8 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          TELEGRAM_DRY_RUN: "true"
-          TELEGRAM_ALLOW_PUBLISH: "false"
+          TELEGRAM_DRY_RUN: "false"
+          TELEGRAM_ALLOW_PUBLISH: "true"
           POSTING_WINDOW_HOURS: "24"
           TELEGRAM_TIMEOUT: "15"
         run: python main.py telegram
