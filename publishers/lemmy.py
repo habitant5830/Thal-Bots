@@ -2,7 +2,6 @@
 import os
 import re
 import sys
-import time
 import logging
 import unicodedata
 from datetime import datetime, timezone
@@ -18,8 +17,6 @@ from core.database import (
     get_pending_articles,
     complete_publication,
     update_publication_attempt,
-    get_state,
-    set_state,
 )
 from core.deduplicator import normalize_url
 from core.fetcher import fetch_feed
@@ -30,9 +27,8 @@ load_dotenv()
 DRY_RUN = os.getenv("DRY_RUN", "true").lower() == "true"
 ALLOW_PUBLISH = os.getenv("ALLOW_PUBLISH", "false").lower() == "true"
 
-MAX_ARTICLES_PER_RUN = 10
+MAX_ARTICLES_PER_RUN = 3
 POSTING_WINDOW_HOURS = 24
-COOLDOWN_SECONDS = 2 * 60 * 60
 LEMMY_TIMEOUT = 15
 
 
@@ -181,45 +177,6 @@ def publish_article(title, link, source):
 
     return False
 
-
-def get_last_batch_time():
-    value = get_state("lemmy", "last_batch_time")
-
-    if value is None:
-        return None
-
-    try:
-        return float(value)
-    except (TypeError, ValueError) as error:
-        raise RuntimeError(
-            "Invalid Lemmy batch cooldown timestamp in database."
-        ) from error
-
-
-def save_last_batch_time(timestamp):
-    set_state("lemmy", "last_batch_time", str(timestamp))
-
-
-def batch_cooldown_active():
-    last_run = get_last_batch_time()
-
-    if last_run is None:
-        return False
-
-    elapsed = time.time() - last_run
-
-    if elapsed < COOLDOWN_SECONDS:
-        remaining = int((COOLDOWN_SECONDS - elapsed) / 60)
-
-        logging.info(
-            "Batch cooldown active. Try again in %s minutes.",
-            remaining,
-        )
-        return True
-
-    return False
-
-
 def collect_articles():
     """Fetch articles from the shared RSS feeds."""
 
@@ -346,10 +303,6 @@ def publish_reserved(run_id):
         posted_count,
     )
 
-    if posted_count >= MAX_ARTICLES_PER_RUN:
-        save_last_batch_time(time.time())
-        logging.info("Maximum batch reached. Two-hour cooldown activated.")
-
     return posted_count
 
 
@@ -391,11 +344,6 @@ def run(command=None):
     logging.info("Mode: %s", "DRY RUN" if DRY_RUN else "PRODUCTION")
 
     initialize_database("lemmy")
-
-    if command in ("dry-run", "reserve"):
-        if batch_cooldown_active():
-            logging.info("Cooldown active. Skipping this run.")
-            return
 
     if command == "dry-run":
         process_dry_run()

@@ -1,6 +1,4 @@
-
 import os
-import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
@@ -271,7 +269,7 @@ class TestLemmyReservations(unittest.TestCase):
     @patch.object(lemmy, "create_publication_attempt", return_value=True)
     @patch.object(lemmy, "should_skip_article", return_value=False)
     @patch.object(lemmy, "collect_articles")
-    def test_reservation_limit_is_ten(
+    def test_reservation_limit_is_three(
         self, mock_collect, mock_skip, mock_reserve
     ):
         mock_collect.return_value = [
@@ -281,8 +279,8 @@ class TestLemmyReservations(unittest.TestCase):
 
         result = lemmy.reserve_feeds("test-run-123")
 
-        self.assertEqual(result, 10)
-        self.assertEqual(mock_reserve.call_count, 10)
+        self.assertEqual(result, 3)
+        self.assertEqual(mock_reserve.call_count, 3)
 
     @patch.object(lemmy, "complete_publication")
     @patch.object(lemmy, "publish_article", return_value=True)
@@ -336,36 +334,6 @@ class TestLemmyReservations(unittest.TestCase):
         finally:
             lemmy.DRY_RUN = True
             lemmy.ALLOW_PUBLISH = False
-
-
-class TestLemmyCooldown(unittest.TestCase):
-
-    @patch.object(lemmy, "get_state", return_value=None)
-    def test_no_previous_batch_means_no_cooldown(self, mock_state):
-        self.assertFalse(lemmy.batch_cooldown_active())
-
-    @patch.object(lemmy, "get_state")
-    def test_recent_batch_activates_cooldown(self, mock_state):
-        mock_state.return_value = str(time.time() - 300)
-
-        self.assertTrue(lemmy.batch_cooldown_active())
-
-    @patch.object(lemmy, "get_state")
-    def test_old_batch_does_not_activate_cooldown(self, mock_state):
-        mock_state.return_value = str(time.time() - 3 * 60 * 60)
-
-        self.assertFalse(lemmy.batch_cooldown_active())
-
-    @patch.object(lemmy, "set_state")
-    def test_batch_timestamp_is_saved(self, mock_set):
-        lemmy.save_last_batch_time(123456.0)
-
-        mock_set.assert_called_once_with(
-            "lemmy",
-            "last_batch_time",
-            "123456.0",
-        )
-
 
 class TestLemmyDryRun(unittest.TestCase):
 
