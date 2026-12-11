@@ -300,7 +300,11 @@ def run():
             "No messages will be sent."
         )
 
-    endpoint, chat_id = get_telegram_config()
+    if TELEGRAM_DRY_RUN:
+        endpoint = None
+        chat_id = None
+    else:
+        endpoint, chat_id = get_telegram_config()
 
     run_id = (
         os.getenv("GITHUB_RUN_ID")
