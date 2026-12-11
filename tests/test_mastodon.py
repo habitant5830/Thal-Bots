@@ -292,6 +292,58 @@ class TestMastodonProcessing(unittest.TestCase):
 
 class TestMastodonSafety(unittest.TestCase):
 
+    @patch("publishers.mastodon.filter_recent_articles")
+    @patch("publishers.mastodon.fetch_feed")
+    @patch("publishers.mastodon.remove_duplicates")
+    @patch("publishers.mastodon.process_articles")
+    def test_run_limits_articles_to_three(
+        self,
+        mock_process,
+        mock_duplicates,
+        mock_fetch,
+        mock_recent,
+    ):
+        articles = [
+            self.make_article()
+            for _ in range(5)
+        ]
+
+        mock_fetch.return_value = articles
+        mock_recent.return_value = articles
+        mock_duplicates.return_value = articles
+
+        session_context = MagicMock()
+        session_context.__enter__.return_value = Mock()
+
+        with (
+            patch.object(mastodon, "configure_logging"),
+            patch.object(mastodon, "MASTODON_DRY_RUN", True),
+            patch.object(mastodon, "MASTODON_ALLOW_PUBLISH", False),
+            patch.object(
+                mastodon,
+                "get_mastodon_config",
+                return_value=("https://mastodon.example", {}),
+            ),
+            patch.object(mastodon, "initialize_database"),
+            patch.object(mastodon, "FEEDS", ["https://example.com/feed"]),
+            patch.object(
+                mastodon,
+                "get_trending_hashtags",
+                return_value=[],
+            ),
+            patch.object(
+                mastodon.requests,
+                "Session",
+                return_value=session_context,
+            ),
+        ):
+            mastodon.run()
+
+        processed_articles = mock_process.call_args.args[0]
+
+        self.assertEqual(len(processed_articles), 3)
+
+
     def make_article(self):
         return Article(
             title="Linux kernel update",

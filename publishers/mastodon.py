@@ -24,6 +24,7 @@ from core.filter import filter_recent_articles
 load_dotenv()
 
 POSTING_WINDOW_HOURS = int(os.getenv("POSTING_WINDOW_HOURS", "24"))
+MAX_ARTICLES_PER_RUN = 3
 MAX_STATUS_LENGTH = int(os.getenv("MAX_STATUS_LENGTH", "500"))
 MASTODON_TIMEOUT = int(os.getenv("MASTODON_TIMEOUT", "15"))
 
@@ -403,6 +404,8 @@ def run():
         recent_articles
     )
 
+    articles_to_process = unique_articles[:MAX_ARTICLES_PER_RUN]
+
     logging.info(
         "Recent articles: %s | Unique articles: %s",
         len(recent_articles),
@@ -422,7 +425,7 @@ def run():
         )
 
         stats = process_articles(
-            unique_articles,
+            articles_to_process,
             instance,
             headers,
             session,
