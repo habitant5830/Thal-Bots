@@ -1,7 +1,8 @@
+
 import os
 import unittest
 from datetime import datetime, timedelta, timezone
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from core.articles import Article
 from publishers import lemmy
@@ -9,12 +10,20 @@ from publishers import lemmy
 
 class TestLemmyFiltering(unittest.TestCase):
 
-    def make_article(self, title="Linux news", url="https://example.com/news",
-                     published=None):
+    def make_article(
+        self,
+        title="Linux news",
+        url="https://example.com/news",
+        published=None,
+    ):
         return Article(
             title=title,
             url=url,
-            published=published if published is not None else datetime.now(timezone.utc).isoformat(),
+            published=(
+                published
+                if published is not None
+                else datetime.now(timezone.utc).isoformat()
+            ),
             summary="Test summary",
             source="Test Feed",
         )
@@ -27,7 +36,9 @@ class TestLemmyFiltering(unittest.TestCase):
 
     def test_recent_article_is_not_old(self):
         article = self.make_article()
-        self.assertTrue(lemmy.is_recent(article, lemmy.POSTING_WINDOW_HOURS))
+        self.assertTrue(
+            lemmy.is_recent(article, lemmy.POSTING_WINDOW_HOURS)
+        )
 
     def test_old_article_is_detected(self):
         old_date = (
@@ -35,15 +46,21 @@ class TestLemmyFiltering(unittest.TestCase):
         ).isoformat()
 
         article = self.make_article(published=old_date)
-        self.assertFalse(lemmy.is_recent(article, lemmy.POSTING_WINDOW_HOURS))
+        self.assertFalse(
+            lemmy.is_recent(article, lemmy.POSTING_WINDOW_HOURS)
+        )
 
     def test_missing_date_is_not_rejected(self):
         article = self.make_article(published="")
-        self.assertFalse(lemmy.is_recent(article, lemmy.POSTING_WINDOW_HOURS))
+        self.assertFalse(
+            lemmy.is_recent(article, lemmy.POSTING_WINDOW_HOURS)
+        )
 
     def test_invalid_date_is_not_rejected(self):
         article = self.make_article(published="not-a-date")
-        self.assertFalse(lemmy.is_recent(article, lemmy.POSTING_WINDOW_HOURS))
+        self.assertFalse(
+            lemmy.is_recent(article, lemmy.POSTING_WINDOW_HOURS)
+        )
 
     @patch.object(lemmy, "article_exists", return_value=True)
     def test_duplicate_article_is_skipped(self, mock_exists):
@@ -57,7 +74,9 @@ class TestLemmyFiltering(unittest.TestCase):
     def test_subscription_article_is_expired(
         self, mock_exists, mock_record
     ):
-        article = self.make_article(title="[$] Premium Linux report")
+        article = self.make_article(
+            title="[$] Premium Linux report"
+        )
 
         self.assertTrue(lemmy.should_skip_article(article))
 
@@ -133,11 +152,15 @@ class TestLemmyConfiguration(unittest.TestCase):
 class TestLemmyPublishing(unittest.TestCase):
 
     @patch.object(lemmy.requests, "post")
-    @patch.object(lemmy, "get_lemmy_config", return_value=(
-        "https://lemmy.example",
-        "test-token",
-        123,
-    ))
+    @patch.object(
+        lemmy,
+        "get_lemmy_config",
+        return_value=(
+            "https://lemmy.example",
+            "test-token",
+            123,
+        ),
+    )
     def test_successful_publication(self, mock_config, mock_post):
         lemmy.DRY_RUN = False
         lemmy.ALLOW_PUBLISH = True
@@ -194,11 +217,15 @@ class TestLemmyPublishing(unittest.TestCase):
             lemmy.ALLOW_PUBLISH = False
 
     @patch.object(lemmy.requests, "post")
-    @patch.object(lemmy, "get_lemmy_config", return_value=(
-        "https://lemmy.example",
-        "test-token",
-        123,
-    ))
+    @patch.object(
+        lemmy,
+        "get_lemmy_config",
+        return_value=(
+            "https://lemmy.example",
+            "test-token",
+            123,
+        ),
+    )
     def test_api_rejection_returns_false(self, mock_config, mock_post):
         lemmy.DRY_RUN = False
         lemmy.ALLOW_PUBLISH = True
@@ -216,12 +243,20 @@ class TestLemmyPublishing(unittest.TestCase):
             lemmy.DRY_RUN = True
             lemmy.ALLOW_PUBLISH = False
 
-    @patch.object(lemmy.requests, "post", side_effect=lemmy.requests.Timeout)
-    @patch.object(lemmy, "get_lemmy_config", return_value=(
-        "https://lemmy.example",
-        "test-token",
-        123,
-    ))
+    @patch.object(
+        lemmy.requests,
+        "post",
+        side_effect=lemmy.requests.Timeout,
+    )
+    @patch.object(
+        lemmy,
+        "get_lemmy_config",
+        return_value=(
+            "https://lemmy.example",
+            "test-token",
+            123,
+        ),
+    )
     def test_network_failure_returns_false(self, mock_config, mock_post):
         lemmy.DRY_RUN = False
         lemmy.ALLOW_PUBLISH = True
@@ -244,13 +279,16 @@ class TestLemmyReservations(unittest.TestCase):
     def make_article(self, title="Linux news"):
         return Article(
             title=title,
-            url="https://example.com/news",
+            url=f"https://example.com/{title.replace(' ', '-')}",
             published=datetime.now(timezone.utc).isoformat(),
             summary="Summary",
             source="Test Feed",
         )
 
-    @patch.object(lemmy, "create_publication_attempt", return_value=True)
+    @patch(
+        "core.publication.create_publication_attempt",
+        return_value=True,
+    )
     @patch.object(lemmy, "should_skip_article", return_value=False)
     @patch.object(lemmy, "collect_articles")
     def test_reservation_uses_run_id(
@@ -266,7 +304,10 @@ class TestLemmyReservations(unittest.TestCase):
             "test-run-123",
         )
 
-    @patch.object(lemmy, "create_publication_attempt", return_value=True)
+    @patch(
+        "core.publication.create_publication_attempt",
+        return_value=True,
+    )
     @patch.object(lemmy, "should_skip_article", return_value=False)
     @patch.object(lemmy, "collect_articles")
     def test_reservation_limit_is_three(
@@ -282,7 +323,7 @@ class TestLemmyReservations(unittest.TestCase):
         self.assertEqual(result, 3)
         self.assertEqual(mock_reserve.call_count, 3)
 
-    @patch.object(lemmy, "complete_publication")
+    @patch("core.publication.complete_publication")
     @patch.object(lemmy, "publish_article", return_value=True)
     @patch.object(lemmy, "get_pending_articles")
     def test_reserved_article_is_completed(
@@ -301,12 +342,17 @@ class TestLemmyReservations(unittest.TestCase):
             result = lemmy.publish_reserved("test-run-123")
 
             self.assertEqual(result, 1)
-            mock_complete.assert_called_once()
+            mock_complete.assert_called_once_with(
+                "lemmy",
+                "https://example.com/news",
+                "linux news",
+                "test-run-123",
+            )
         finally:
             lemmy.DRY_RUN = True
             lemmy.ALLOW_PUBLISH = False
 
-    @patch.object(lemmy, "update_publication_attempt")
+    @patch("core.publication.update_publication_attempt")
     @patch.object(lemmy, "publish_article", return_value=False)
     @patch.object(lemmy, "get_pending_articles")
     def test_uncertain_publication_is_not_retried(
@@ -334,6 +380,7 @@ class TestLemmyReservations(unittest.TestCase):
         finally:
             lemmy.DRY_RUN = True
             lemmy.ALLOW_PUBLISH = False
+
 
 class TestLemmyDryRun(unittest.TestCase):
 

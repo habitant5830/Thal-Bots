@@ -1,7 +1,7 @@
 
+import logging
 import os
 import sys
-import logging
 
 import requests
 from dotenv import load_dotenv
@@ -10,10 +10,11 @@ from core.database import (
     initialize_database,
     article_exists,
     record_article,
-    create_publication_attempt,
     get_pending_articles,
-    complete_publication,
-    update_publication_attempt,
+)
+from core.publication import (
+    reserve_article,
+    record_publication_result,
 )
 from core.deduplicator import normalize_url
 from core.articles import normalize_title
@@ -66,6 +67,10 @@ def should_skip_article(article):
 
     canonical_url = normalize_url(article.url)
     title = article.title or "Untitled article"
+
+    if not canonical_url:
+        logging.warning("Skipping article with invalid URL: %s", title)
+        return True
 
     if not is_recent(article, POSTING_WINDOW_HOURS):
         logging.info("Skipping old article: %s", title)
@@ -160,10 +165,12 @@ def collect_articles():
     return articles
 
 
-def process_dry_run():
+def process_dry_run(articles=None):
     """Show eligible articles without publishing or reserving them."""
 
-    articles = collect_articles()
+    if articles is None:
+        articles = collect_articles()
+
     eligible_count = 0
 
     for article in articles:
@@ -187,10 +194,12 @@ def process_dry_run():
     return eligible_count
 
 
-def reserve_feeds(run_id):
-    """Reserve eligible articles for one workflow run."""
+def reserve_feeds(run_id, articles=None):
+    """Reserve eligible articles from the shared collection."""
 
-    articles = collect_articles()
+    if articles is None:
+        articles = collect_articles()
+
     reserved_count = 0
 
     for article in articles:
@@ -203,19 +212,9 @@ def reserve_feeds(run_id):
         if should_skip_article(article):
             continue
 
-        canonical_url = normalize_url(article.url)
-        normalized_title = normalize_title(article.title or "")
+        reservation = reserve_article("lemmy", article, run_id)
 
-        reserved = create_publication_attempt(
-            "lemmy",
-            canonical_url,
-            normalized_title,
-            article.source,
-            run_id,
-            article.title or "Untitled article",
-        )
-
-        if reserved:
+        if reservation is not None:
             reserved_count += 1
             logging.info("Reserved: %s", article.title)
 
@@ -246,26 +245,20 @@ def publish_reserved(run_id):
 
         logging.info("Attempting reserved article: %s", title)
 
-        if publish_article(title, url, source):
-            complete_publication(
-                "lemmy",
-                url,
-                normalize_title(title),
-                run_id,
-            )
+        published = publish_article(title, url, source)
 
+        outcome = record_publication_result(
+            "lemmy",
+            url,
+            normalize_title(title),
+            run_id,
+            True if published else None,
+        )
+
+        if outcome == "posted":
             posted_count += 1
             logging.info("Publication recorded: %s", title)
-
         else:
-            # Do not automatically retry an uncertain publication.
-            update_publication_attempt(
-                "lemmy",
-                url,
-                run_id,
-                "uncertain",
-            )
-
             logging.warning(
                 "Outcome uncertain; automatic retry prohibited: %s",
                 title,
@@ -280,6 +273,8 @@ def publish_reserved(run_id):
 
 
 def run(command=None):
+    """Retain standalone Lemmy execution support."""
+
     configure_logging()
 
     if command is None:
@@ -324,11 +319,9 @@ def run(command=None):
 
     if command == "dry-run":
         process_dry_run()
-
     elif command == "reserve":
         reserve_feeds(run_id)
-
-    elif command == "publish":
+    else:
         publish_reserved(run_id)
 
 

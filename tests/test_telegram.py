@@ -22,7 +22,10 @@ class TestTelegramFormatting(unittest.TestCase):
     def test_clean_summary_escapes_html(self):
         result = telegram.clean_summary("Linux & <Open Source>")
 
-        self.assertEqual(result, "Linux &amp; &lt;Open Source&gt;")
+        self.assertEqual(
+            result,
+            "Linux &amp; &lt;Open Source&gt;",
+        )
 
     def test_clean_summary_limits_length(self):
         result = telegram.clean_summary("A" * 400)
@@ -93,11 +96,9 @@ class TestTelegramAPI(unittest.TestCase):
     def test_publish_message_http_rejection(self):
         session = Mock()
         response = Mock()
-        response.raise_for_status.side_effect = (
-            requests.HTTPError(
-                "Bad request",
-                response=Mock(status_code=400),
-            )
+        response.raise_for_status.side_effect = requests.HTTPError(
+            "Bad request",
+            response=Mock(status_code=400),
         )
         session.post.return_value = response
 
@@ -137,7 +138,7 @@ class TestTelegramProcessing(unittest.TestCase):
             source="https://example.com/feed",
         )
 
-    @patch("core.pipeline.create_publication_attempt")
+    @patch("core.publication.create_publication_attempt")
     def test_dry_run_never_reserves_or_publishes(
         self,
         mock_reserve,
@@ -160,9 +161,9 @@ class TestTelegramProcessing(unittest.TestCase):
         mock_publish.assert_not_called()
         self.assertEqual(stats["dry_run_posts"], 1)
 
-    @patch("core.pipeline.create_publication_attempt")
+    @patch("core.publication.create_publication_attempt")
     @patch("publishers.telegram.publish_message", return_value=True)
-    @patch("core.pipeline.complete_publication")
+    @patch("core.publication.complete_publication")
     def test_successful_publication(
         self,
         mock_complete,
@@ -183,7 +184,7 @@ class TestTelegramProcessing(unittest.TestCase):
         mock_publish.assert_called_once()
         mock_complete.assert_called_once()
 
-    @patch("core.pipeline.create_publication_attempt")
+    @patch("core.publication.create_publication_attempt")
     @patch("publishers.telegram.publish_message")
     def test_duplicate_is_skipped(
         self,
@@ -203,9 +204,9 @@ class TestTelegramProcessing(unittest.TestCase):
         self.assertEqual(stats["duplicate_skips"], 1)
         mock_publish.assert_not_called()
 
-    @patch("core.pipeline.create_publication_attempt")
+    @patch("core.publication.create_publication_attempt")
     @patch("publishers.telegram.publish_message", return_value=False)
-    @patch("core.pipeline.release_publication_attempt")
+    @patch("core.publication.release_publication_attempt")
     def test_rejected_publication_releases_reservation(
         self,
         mock_release,
@@ -225,9 +226,9 @@ class TestTelegramProcessing(unittest.TestCase):
         self.assertEqual(stats["failed_posts"], 1)
         mock_release.assert_called_once()
 
-    @patch("core.pipeline.create_publication_attempt")
+    @patch("core.publication.create_publication_attempt")
     @patch("publishers.telegram.publish_message", return_value=None)
-    @patch("core.pipeline.update_publication_attempt")
+    @patch("core.publication.update_publication_attempt")
     def test_uncertain_publication_keeps_reservation(
         self,
         mock_update,
@@ -245,6 +246,7 @@ class TestTelegramProcessing(unittest.TestCase):
         )
 
         self.assertEqual(stats["failed_posts"], 1)
+
         mock_update.assert_called_once_with(
             "telegram",
             "https://example.com/news/1",
@@ -252,9 +254,9 @@ class TestTelegramProcessing(unittest.TestCase):
             "uncertain",
         )
 
-    @patch("core.pipeline.create_publication_attempt")
+    @patch("core.publication.create_publication_attempt")
     @patch("publishers.telegram.publish_message", return_value=True)
-    @patch("core.pipeline.complete_publication")
+    @patch("core.publication.complete_publication")
     def test_duplicates_do_not_consume_article_limit(
         self,
         mock_complete,
@@ -320,7 +322,11 @@ class TestTelegramSafety(unittest.TestCase):
 
         with (
             patch.object(telegram, "configure_logging"),
-            patch.object(telegram, "create_run_id", return_value="test-run"),
+            patch.object(
+                telegram,
+                "create_run_id",
+                return_value="test-run",
+            ),
             patch.object(telegram, "TELEGRAM_DRY_RUN", True),
             patch.object(telegram, "TELEGRAM_ALLOW_PUBLISH", False),
             patch.object(telegram, "initialize_database"),

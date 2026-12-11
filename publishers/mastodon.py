@@ -224,8 +224,6 @@ def process_articles(
     dry_run=False,
     max_articles=MAX_ARTICLES_PER_RUN,
 ):
-    """Delegate article processing to the shared pipeline."""
-
     return run_pipeline(
         platform="mastodon",
         articles=articles,
@@ -240,7 +238,7 @@ def process_articles(
     )
 
 
-def run():
+def run(articles=None):
     configure_logging()
 
     publishing_enabled = (
@@ -257,14 +255,14 @@ def run():
         )
 
     instance, headers = get_mastodon_config()
-
     run_id = create_run_id()
 
     initialize_database("mastodon")
 
     logging.info("Starting Mastodon publisher.")
 
-    articles = collect_articles(POSTING_WINDOW_HOURS)
+    if articles is None:
+        articles = collect_articles(POSTING_WINDOW_HOURS)
 
     with requests.Session() as session:
         trending_hashtags = get_trending_hashtags(
@@ -289,6 +287,8 @@ def run():
         )
 
     logging.info("Mastodon run summary: %s", stats)
+
+    return stats
 
 
 if __name__ == "__main__":

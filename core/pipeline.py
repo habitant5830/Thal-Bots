@@ -3,16 +3,13 @@ import logging
 import os
 import uuid
 
-from core.articles import normalize_title
-from core.database import (
-    create_publication_attempt,
-    complete_publication,
-    release_publication_attempt,
-    update_publication_attempt,
-)
-from core.deduplicator import normalize_url, remove_duplicates
+from core.deduplicator import remove_duplicates
 from core.fetcher import fetch_all_feeds
 from core.filter import filter_recent_articles
+from core.publication import (
+    reserve_article,
+    record_publication_result,
+)
 
 
 def configure_logging():
@@ -27,23 +24,38 @@ def create_run_id():
     return os.getenv("GITHUB_RUN_ID") or uuid.uuid4().hex
 
 
-def collect_articles(max_age_hours=24):
-    """Fetch feeds, filter old articles, and remove duplicates."""
+def collect_articles(max_age_hours=24, include_expired=False):
+    """
+    Fetch and deduplicate feeds.
+
+    include_expired=True preserves older articles for publishers
+    that need to record them, such as Lemmy.
+    """
 
     articles = fetch_all_feeds()
 
     logging.info("Fetched %s articles.", len(articles))
 
-    recent_articles = filter_recent_articles(
-        articles,
-        max_age_hours,
-    )
+    if include_expired:
+        candidates = articles
+        logging.info(
+            "Keeping all fetched articles for platform-specific filtering."
+        )
+    else:
+        candidates = filter_recent_articles(
+            articles,
+            max_age_hours,
+        )
 
-    unique_articles = remove_duplicates(recent_articles)
+        logging.info(
+            "Recent articles: %s",
+            len(candidates),
+        )
+
+    unique_articles = remove_duplicates(candidates)
 
     logging.info(
-        "Recent articles: %s | Unique articles: %s",
-        len(recent_articles),
+        "Unique articles: %s",
         len(unique_articles),
     )
 
@@ -62,7 +74,7 @@ def process_articles(
     publish_args=(),
     max_content_length=None,
 ):
-    """Shared reservation and immediate publication workflow."""
+    """Process articles through the shared immediate-publication workflow."""
 
     stats = {
         "success_posts": 0,
@@ -98,13 +110,13 @@ def process_articles(
             )
             continue
 
+        from core.deduplicator import normalize_url
+
         canonical_url = normalize_url(article.url)
 
         if not canonical_url:
             stats["invalid_entries"] += 1
             continue
-
-        normalized_title = normalize_title(article.title or "")
 
         if dry_run:
             stats["dry_run_posts"] += 1
@@ -117,24 +129,17 @@ def process_articles(
             )
             continue
 
-        reserved = create_publication_attempt(
+        reservation = reserve_article(
             platform,
-            canonical_url,
-            normalized_title,
-            article.source,
+            article,
             run_id,
-            article.title or "",
         )
 
-        if not reserved:
+        if reservation is None:
             stats["duplicate_skips"] += 1
-
-            logging.debug(
-                "Skipping previously processed or reserved article: %s",
-                canonical_url,
-            )
             continue
 
+        canonical_url, normalized_title = reservation
         selected_articles += 1
 
         result = publish_function(
@@ -142,45 +147,17 @@ def process_articles(
             *publish_args,
         )
 
-        if result is True:
-            complete_publication(
-                platform,
-                canonical_url,
-                normalized_title,
-                run_id,
-            )
+        outcome = record_publication_result(
+            platform,
+            canonical_url,
+            normalized_title,
+            run_id,
+            result,
+        )
 
+        if outcome == "posted":
             stats["success_posts"] += 1
-
-            logging.info("Published: %s", canonical_url)
-
-        elif result is False:
-            release_publication_attempt(
-                platform,
-                canonical_url,
-                run_id,
-            )
-
-            stats["failed_posts"] += 1
-
-            logging.warning(
-                "Reservation released after API rejection: %s",
-                canonical_url,
-            )
-
         else:
-            update_publication_attempt(
-                platform,
-                canonical_url,
-                run_id,
-                "uncertain",
-            )
-
             stats["failed_posts"] += 1
-
-            logging.warning(
-                "Publication outcome uncertain: %s",
-                canonical_url,
-            )
 
     return stats

@@ -1,6 +1,6 @@
 
 import unittest
-from unittest.mock import Mock, MagicMock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import requests
 
@@ -120,7 +120,6 @@ class TestMastodonAPI(unittest.TestCase):
 
     def test_definite_api_rejection(self):
         session = Mock()
-
         response = Mock(status_code=401)
 
         session.post.side_effect = requests.HTTPError(
@@ -165,8 +164,8 @@ class TestMastodonProcessing(unittest.TestCase):
             source="https://example.com/feed",
         )
 
-    @patch("core.pipeline.create_publication_attempt")
-    @patch("core.pipeline.complete_publication")
+    @patch("core.publication.create_publication_attempt")
+    @patch("core.publication.complete_publication")
     @patch("publishers.mastodon.publish_status", return_value=True)
     def test_successful_post(
         self,
@@ -190,8 +189,8 @@ class TestMastodonProcessing(unittest.TestCase):
 
         mock_complete.assert_called_once()
 
-    @patch("core.pipeline.create_publication_attempt")
-    @patch("core.pipeline.release_publication_attempt")
+    @patch("core.publication.create_publication_attempt")
+    @patch("core.publication.release_publication_attempt")
     @patch("publishers.mastodon.publish_status", return_value=False)
     def test_rejected_post_releases_reservation(
         self,
@@ -213,8 +212,8 @@ class TestMastodonProcessing(unittest.TestCase):
         self.assertEqual(stats["failed_posts"], 1)
         mock_release.assert_called_once()
 
-    @patch("core.pipeline.create_publication_attempt")
-    @patch("core.pipeline.update_publication_attempt")
+    @patch("core.publication.create_publication_attempt")
+    @patch("core.publication.update_publication_attempt")
     @patch("publishers.mastodon.publish_status", return_value=None)
     def test_uncertain_post_keeps_reservation(
         self,
@@ -242,7 +241,7 @@ class TestMastodonProcessing(unittest.TestCase):
             "uncertain",
         )
 
-    @patch("core.pipeline.create_publication_attempt")
+    @patch("core.publication.create_publication_attempt")
     @patch("publishers.mastodon.publish_status")
     def test_duplicate_is_not_published(
         self,
@@ -263,8 +262,8 @@ class TestMastodonProcessing(unittest.TestCase):
         self.assertEqual(stats["duplicate_skips"], 1)
         mock_publish.assert_not_called()
 
-    @patch("core.pipeline.create_publication_attempt")
-    @patch("core.pipeline.complete_publication")
+    @patch("core.publication.create_publication_attempt")
+    @patch("core.publication.complete_publication")
     @patch("publishers.mastodon.publish_status", return_value=True)
     def test_duplicates_do_not_consume_article_limit(
         self,
@@ -301,7 +300,7 @@ class TestMastodonProcessing(unittest.TestCase):
         self.assertEqual(stats["duplicate_skips"], 2)
         self.assertEqual(stats["success_posts"], 3)
 
-    @patch("core.pipeline.create_publication_attempt")
+    @patch("core.publication.create_publication_attempt")
     @patch("publishers.mastodon.publish_status")
     def test_oversized_post_is_skipped(
         self,
@@ -358,7 +357,11 @@ class TestMastodonSafety(unittest.TestCase):
 
         with (
             patch.object(mastodon, "configure_logging"),
-            patch.object(mastodon, "create_run_id", return_value="test-run"),
+            patch.object(
+                mastodon,
+                "create_run_id",
+                return_value="test-run",
+            ),
             patch.object(mastodon, "MASTODON_DRY_RUN", True),
             patch.object(mastodon, "MASTODON_ALLOW_PUBLISH", False),
             patch.object(
@@ -385,7 +388,7 @@ class TestMastodonSafety(unittest.TestCase):
             5,
         )
 
-    @patch("core.pipeline.create_publication_attempt")
+    @patch("core.publication.create_publication_attempt")
     @patch("publishers.mastodon.publish_status")
     def test_dry_run_never_reserves_or_publishes(
         self,
@@ -419,9 +422,17 @@ class TestMastodonSafety(unittest.TestCase):
                 return_value=[],
             ),
             patch.object(mastodon, "configure_logging"),
-            patch.object(mastodon, "create_run_id", return_value="test-run"),
+            patch.object(
+                mastodon,
+                "create_run_id",
+                return_value="test-run",
+            ),
             patch.object(mastodon, "MASTODON_DRY_RUN", dry_run),
-            patch.object(mastodon, "MASTODON_ALLOW_PUBLISH", allow_publish),
+            patch.object(
+                mastodon,
+                "MASTODON_ALLOW_PUBLISH",
+                allow_publish,
+            ),
             patch.object(
                 mastodon,
                 "get_mastodon_config",
