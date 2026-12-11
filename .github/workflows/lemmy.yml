@@ -135,8 +135,23 @@ jobs:
           git -C state-repo add lemmy.db
 
           if ! git -C state-repo diff --cached --quiet; then
-            git -C state-repo commit -m "Update Lemmy database"
-            git -C state-repo push origin main
-          else
+              git -C state-repo commit -m "Save Lemmy publication reservations"
+
+              for attempt in 1 2 3; do
+                  if git -C state-repo push origin HEAD:main; then
+                      echo "Reservations successfully saved."
+                      break
+                  fi
+
+                  if [ "$attempt" -eq 3 ]; then
+                      echo "Failed to push after 3 attempts."
+                      exit 1
+                  fi
+
+                  echo "Remote branch changed. Rebasing and retrying..."
+                  git -C state-repo fetch origin main
+                  git -C state-repo rebase origin/main
+              done
+          fi
             echo "No database changes."
           fi
