@@ -63,8 +63,9 @@ jobs:
 
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          TELEGRAM_DRY_RUN: "false"
-          TELEGRAM_ALLOW_PUBLISH: "true"
+          TELEGRAM_PUBLISH_ENABLED: ${{ vars.TELEGRAM_PUBLISH_ENABLED }}
+          TELEGRAM_DRY_RUN: ${{ vars.TELEGRAM_PUBLISH_ENABLED != 'true' }}
+          TELEGRAM_ALLOW_PUBLISH: ${{ vars.TELEGRAM_PUBLISH_ENABLED == 'true' }}
 
           LEMMY_INSTANCE: ${{ secrets.LEMMY_INSTANCE }}
           JWT_TOKEN: ${{ secrets.JWT_TOKEN }}

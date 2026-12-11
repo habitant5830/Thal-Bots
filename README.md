@@ -4,24 +4,17 @@
 
 Thal Bots is a collection of automated publishing bots focused on Linux, open-source, and technology news.
 
-It collects articles from curated RSS and Atom feeds, filters duplicates, and publishes relevant updates to supported platforms. Built with Python and SQLite, the project uses shared infrastructure while keeping platform-specific publishing logic independent.
-
-## Overview
-
-Thal Bots is designed for automated operation through GitHub Actions or manual execution.
-
-The architecture separates common feed processing from individual publishers. This keeps shared functionality centralized without coupling platform-specific credentials, publishing rules, or databases.
+It collects articles from curated RSS and Atom feeds, processes them through a shared pipeline, and publishes updates to Mastodon, Lemmy, and Telegram. Built with Python and SQLite, it combines centralized feed processing with independent platform-specific publishing logic.
 
 ## Features
 
-- **Shared RSS engine** — Fetches and parses articles from multiple RSS and Atom sources.
-- **Duplicate prevention** — Uses SQLite to track previously processed articles.
-- **Independent publishers** — Supports Mastodon and Lemmy through separate modules.
-- **Hashtag generation** — Combines article topics, RSS tags, and relevant trending hashtags for Mastodon.
-- **Publication safeguards** — Supports dry runs, publishing controls, and publication tracking.
-- **Reliable feed fetching** — Handles request failures, timeouts, and retries.
-- **Persistent storage** — Maintains separate databases for each platform.
-- **Automated workflows** — Supports independent GitHub Actions workflows for each publisher.
+- **Shared RSS pipeline** — Fetches and processes feeds once for all publishers.
+- **Multiple platforms** — Supports Mastodon, Lemmy, and Telegram.
+- **Duplicate prevention** — Maintains separate SQLite publishing histories for each platform.
+- **Independent publishing controls** — Each platform can be enabled or disabled separately.
+- **Publication safeguards** — Supports dry runs, reservation tracking, and uncertain-outcome handling.
+- **Persistent state** — Stores platform databases in a separate private GitHub repository.
+- **Automated execution** — Uses a unified GitHub Actions workflow.
 
 ## Supported Platforms
 
@@ -29,135 +22,126 @@ The architecture separates common feed processing from individual publishers. Th
 | -------- | ------------------------ | ------------- |
 | Mastodon | `publishers/mastodon.py` | `mastodon.db` |
 | Lemmy    | `publishers/lemmy.py`    | `lemmy.db`    |
+| Telegram | `publishers/telegram.py` | `telegram.db` |
 
-Each publisher has its own credentials, processing history, and publishing controls.
+Each publisher maintains its own processing history, credentials, formatting, and publishing controls.
+
+## Architecture
+
+The project uses one shared collection pipeline and one GitHub Actions workflow.
+
+1. RSS and Atom feeds are fetched once.
+2. Articles are filtered and deduplicated.
+3. The shared collection is passed to each publisher.
+4. Each platform applies its own publishing rules and database history.
+5. Database state is persisted to the private state repository.
+
+Lemmy uses a staged reservation and publication process. Reservations are saved before publication to reduce duplicate-posting risks.
 
 ## News Sources
 
-The shared feed configuration currently includes:
+Feed sources are maintained in `core/feeds.py` and include:
 
-- [OMG! Ubuntu](https://www.omgubuntu.co.uk/) — Ubuntu and desktop Linux
-- [Phoronix](https://www.phoronix.com/) — Linux kernel, hardware, and performance
-- [LWN](https://lwn.net/) — Linux development and technical coverage
-- [GamingOnLinux](https://www.gamingonlinux.com/) — Linux gaming
-- [Arch Linux News](https://archlinux.org/news/) — Arch Linux announcements
-- [Debian Bits](https://bits.debian.org/) — Debian news and updates
-- [9to5Linux](https://9to5linux.com/) — Linux and open-source news
-- [It's FOSS](https://itsfoss.com/) — Linux and open-source coverage
-- [DistroWatch](https://distrowatch.com/) — Linux distribution news
-- [Fedora Magazine](https://fedoramagazine.org/) — Fedora updates and tutorials
-- [KDE Planet](https://planet.kde.org/) — KDE community news
-- [This Week in GNOME](https://thisweek.gnome.org/) — GNOME development updates
-- [Linux Mint Blog](https://blog.linuxmint.com/) — Linux Mint announcements
-
-Feed sources are maintained in `core/feeds.py`.
+- [OMG! Ubuntu](https://www.omgubuntu.co.uk/)
+- [Phoronix](https://www.phoronix.com/)
+- [LWN](https://lwn.net/)
+- [GamingOnLinux](https://www.gamingonlinux.com/)
+- [Arch Linux News](https://archlinux.org/news/)
+- [Debian Bits](https://bits.debian.org/)
+- [9to5Linux](https://9to5linux.com/)
+- [It's FOSS](https://itsfoss.com/)
+- [DistroWatch](https://distrowatch.com/)
+- [Fedora Magazine](https://fedoramagazine.org/)
+- [KDE Planet](https://planet.kde.org/)
+- [This Week in GNOME](https://thisweek.gnome.org/)
+- [Linux Mint Blog](https://blog.linuxmint.com/)
 
 ## Project Structure
 
 ```text
 .
+├── .github/
+│   └── workflows/
+│       └── thal_bots.yml
 ├── core/
 │   ├── articles.py
 │   ├── database.py
 │   ├── deduplicator.py
 │   ├── feeds.py
 │   ├── fetcher.py
-│   └── filter.py
-├── publishers/
-│   ├── mastodon.py
-│   └── lemmy.py
+│   ├── filter.py
+│   ├── pipeline.py
+│   └── publication.py
 ├── migrations/
 │   └── migrate_databases.py
+├── publishers/
+│   ├── lemmy.py
+│   ├── mastodon.py
+│   └── telegram.py
 ├── tests/
-├── .github/
-│   └── workflows/
-│       ├── mastodon.yml
-│       └── lemmy.yml
 ├── main.py
 ├── requirements.txt
 └── README.md
 ```
 
-## Execution
-
-Run commands from the project directory with the required dependencies installed.
-
-**Mastodon**
-
-```bash
-python main.py mastodon
-```
-
-**Lemmy**
-
-```bash
-# Test without publishing
-python main.py lemmy dry-run
-
-# Reserve eligible articles
-python main.py lemmy reserve
-
-# Publish reserved articles
-python main.py lemmy publish
-```
-
-Lemmy uses a staged reservation and publication process to reduce duplicate-publication risks during automated execution.
-
 ## Configuration
 
-Credentials are supplied through environment variables.
+Credentials are configured as GitHub repository secrets.
 
-**Mastodon**
+| Secret               | Purpose                                       |
+| -------------------- | --------------------------------------------- |
+| `MASTODON_INSTANCE`  | Mastodon instance URL                         |
+| `MASTODON_TOKEN`     | Mastodon access token                         |
+| `LEMMY_INSTANCE`     | Lemmy instance URL                            |
+| `JWT_TOKEN`          | Lemmy authentication token                    |
+| `COMMUNITY_ID`       | Target Lemmy community                        |
+| `TELEGRAM_BOT_TOKEN` | Telegram bot token                            |
+| `TELEGRAM_CHAT_ID`   | Target Telegram chat                          |
+| `STATE_REPO_TOKEN`   | Access token for the private state repository |
 
-- `MASTODON_INSTANCE`
-- `MASTODON_TOKEN`
-- `MASTODON_DRY_RUN`
-- `MASTODON_ALLOW_PUBLISH`
-
-**Lemmy**
-
-- `LEMMY_INSTANCE`
-- `JWT_TOKEN`
-- `COMMUNITY_ID`
-- `DRY_RUN`
-- `ALLOW_PUBLISH`
-
-For GitHub Actions, configure credentials as repository secrets and publishing switches as repository variables:
+Publishing is controlled through GitHub repository variables:
 
 - `MASTODON_PUBLISH_ENABLED`
 - `LEMMY_PUBLISH_ENABLED`
+- `TELEGRAM_PUBLISH_ENABLED`
 
-The private state repository also requires the `STATE_REPO_TOKEN` repository secret.
-
-Publishing remains disabled unless its corresponding publishing variable is explicitly set to `true`.
-
-For local development, use a `.env` file where supported. Never commit credentials or access tokens.
+Set a platform's variable to `true` to enable publishing. Otherwise, that publisher runs in dry-run mode.
 
 ## Database Persistence
 
-Mastodon and Lemmy use separate SQLite databases to maintain publishing history, reservations, and deduplication records.
+Each platform uses an independent SQLite database.
 
-Database files are stored in the private `Thal-Bot-State` repository and restored automatically by GitHub Actions before each run.
+Database files are stored in the private `Thal-Bot-State` repository rather than this project repository.
 
-After execution, database changes are validated and saved back to the private repository.
+The unified workflow restores databases before execution, validates and saves reservations before Lemmy publication, and saves the final database state afterward.
 
-Database files and publishing credentials are not intended to be exposed in this public repository.
+## Execution
+
+The unified runner accepts two commands:
+
+```bash
+python main.py prepare
+python main.py publish
+```
+
+`prepare` collects feeds and prepares the publishers. `publish` handles Lemmy's reserved publication stage.
+
+The GitHub Actions workflow coordinates both stages and database persistence.
 
 ## Testing
 
 Run the test suite with:
 
 ```bash
-python -m unittest tests.test_database tests.test_core tests.test_mastodon tests.test_lemmy -v
+pytest -q
 ```
-
-The tests cover shared functionality, database operations, and platform-specific publishing behavior.
 
 ## Technology
 
-- Python 3
+- Python
 - RSS and Atom
 - SQLite
 - Mastodon REST API
 - Lemmy API
+- Telegram Bot API
 - GitHub Actions
