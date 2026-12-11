@@ -72,13 +72,21 @@ jobs:
           import sqlite3
 
           with sqlite3.connect("data/lemmy.db", timeout=30) as db:
-              result = db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+              result = db.execute(
+                  "PRAGMA wal_checkpoint(TRUNCATE)"
+              ).fetchone()
+
               if result and result[0] != 0:
                   raise RuntimeError("SQLite checkpoint failed")
 
-              integrity = db.execute("PRAGMA integrity_check").fetchone()
+              integrity = db.execute(
+                  "PRAGMA integrity_check"
+              ).fetchone()
+
               if integrity != ("ok",):
-                  raise RuntimeError(f"Database integrity failure: {integrity}")
+                  raise RuntimeError(
+                      f"Database integrity failure: {integrity}"
+                  )
           PY
 
           git -C state-repo pull --rebase origin main
@@ -90,7 +98,29 @@ jobs:
 
           if ! git -C state-repo diff --cached --quiet; then
             git -C state-repo commit -m "Save Lemmy publication reservations"
-            git -C state-repo push origin main
+
+            for attempt in 1 2 3; do
+              if git -C state-repo push origin HEAD:main; then
+                echo "Reservations successfully saved."
+                break
+              fi
+
+              if [ "$attempt" -eq 3 ]; then
+                echo "Failed to push reservations after 3 attempts."
+                exit 1
+              fi
+
+              echo "Remote changed. Fetching and rebasing..."
+              git -C state-repo fetch origin main
+
+              if ! git -C state-repo rebase origin/main; then
+                git -C state-repo rebase --abort || true
+                echo "Rebase conflict. Database was not overwritten."
+                exit 1
+              fi
+            done
+          else
+            echo "No reservation changes to save."
           fi
 
       - name: Publish reserved articles
@@ -118,13 +148,21 @@ jobs:
           import sqlite3
 
           with sqlite3.connect("data/lemmy.db", timeout=30) as db:
-              result = db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+              result = db.execute(
+                  "PRAGMA wal_checkpoint(TRUNCATE)"
+              ).fetchone()
+
               if result and result[0] != 0:
                   raise RuntimeError("SQLite checkpoint failed")
 
-              integrity = db.execute("PRAGMA integrity_check").fetchone()
+              integrity = db.execute(
+                  "PRAGMA integrity_check"
+              ).fetchone()
+
               if integrity != ("ok",):
-                  raise RuntimeError(f"Database integrity failure: {integrity}")
+                  raise RuntimeError(
+                      f"Database integrity failure: {integrity}"
+                  )
           PY
 
           git -C state-repo pull --rebase origin main
@@ -135,23 +173,28 @@ jobs:
           git -C state-repo add lemmy.db
 
           if ! git -C state-repo diff --cached --quiet; then
-              git -C state-repo commit -m "Save Lemmy publication reservations"
+            git -C state-repo commit -m "Update Lemmy database"
 
-              for attempt in 1 2 3; do
-                  if git -C state-repo push origin HEAD:main; then
-                      echo "Reservations successfully saved."
-                      break
-                  fi
+            for attempt in 1 2 3; do
+              if git -C state-repo push origin HEAD:main; then
+                echo "Lemmy database successfully saved."
+                break
+              fi
 
-                  if [ "$attempt" -eq 3 ]; then
-                      echo "Failed to push after 3 attempts."
-                      exit 1
-                  fi
+              if [ "$attempt" -eq 3 ]; then
+                echo "Failed to save database after 3 attempts."
+                exit 1
+              fi
 
-                  echo "Remote branch changed. Rebasing and retrying..."
-                  git -C state-repo fetch origin main
-                  git -C state-repo rebase origin/main
-              done
-          fi
+              echo "Remote changed. Fetching and rebasing..."
+              git -C state-repo fetch origin main
+
+              if ! git -C state-repo rebase origin/main; then
+                git -C state-repo rebase --abort || true
+                echo "Rebase conflict. Database was not overwritten."
+                exit 1
+              fi
+            done
+          else
             echo "No database changes."
           fi
