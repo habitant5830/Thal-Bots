@@ -1,0 +1,142 @@
+name: Thal Lemmy Bot
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: thal-linux-bots
+  cancel-in-progress: false
+
+jobs:
+  lemmy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout bot repository
+        uses: actions/checkout@v4
+
+      - name: Checkout private state repository
+        id: state_checkout
+        uses: actions/checkout@v4
+        with:
+          repository: habitant5830/Thal-Bot-State
+          token: ${{ secrets.STATE_REPO_TOKEN }}
+          ref: main
+          path: state-repo
+
+      - name: Restore Lemmy database
+        run: |
+          mkdir -p data
+          cp state-repo/lemmy.db data/lemmy.db
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Safe dry run
+        if: ${{ vars.LEMMY_PUBLISH_ENABLED != 'true' }}
+        env:
+          LEMMY_INSTANCE: ${{ secrets.LEMMY_INSTANCE }}
+          JWT_TOKEN: ${{ secrets.JWT_TOKEN }}
+          COMMUNITY_ID: ${{ secrets.COMMUNITY_ID }}
+          DRY_RUN: "true"
+          ALLOW_PUBLISH: "false"
+        run: python main.py lemmy dry-run
+
+      - name: Reserve articles
+        id: reserve
+        if: ${{ vars.LEMMY_PUBLISH_ENABLED == 'true' }}
+        env:
+          LEMMY_INSTANCE: ${{ secrets.LEMMY_INSTANCE }}
+          JWT_TOKEN: ${{ secrets.JWT_TOKEN }}
+          COMMUNITY_ID: ${{ secrets.COMMUNITY_ID }}
+          DRY_RUN: "false"
+          ALLOW_PUBLISH: "false"
+        run: python main.py lemmy reserve
+
+      - name: Persist reservations before publishing
+        if: ${{ vars.LEMMY_PUBLISH_ENABLED == 'true' }}
+        run: |
+          set -e
+
+          python - <<'PY'
+          import sqlite3
+
+          with sqlite3.connect("data/lemmy.db", timeout=30) as db:
+              result = db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+              if result and result[0] != 0:
+                  raise RuntimeError("SQLite checkpoint failed")
+
+              integrity = db.execute("PRAGMA integrity_check").fetchone()
+              if integrity != ("ok",):
+                  raise RuntimeError(f"Database integrity failure: {integrity}")
+          PY
+
+          git -C state-repo pull --rebase origin main
+          cp data/lemmy.db state-repo/lemmy.db
+
+          git -C state-repo config user.name "github-actions[bot]"
+          git -C state-repo config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C state-repo add lemmy.db
+
+          if ! git -C state-repo diff --cached --quiet; then
+            git -C state-repo commit -m "Save Lemmy publication reservations"
+            git -C state-repo push origin main
+          fi
+
+      - name: Publish reserved articles
+        id: publish
+        if: ${{ vars.LEMMY_PUBLISH_ENABLED == 'true' }}
+        env:
+          LEMMY_INSTANCE: ${{ secrets.LEMMY_INSTANCE }}
+          JWT_TOKEN: ${{ secrets.JWT_TOKEN }}
+          COMMUNITY_ID: ${{ secrets.COMMUNITY_ID }}
+          DRY_RUN: "false"
+          ALLOW_PUBLISH: "true"
+        run: python main.py lemmy publish
+
+      - name: Verify and save database
+        if: always() && steps.state_checkout.outcome == 'success' && (vars.LEMMY_PUBLISH_ENABLED != 'true' || steps.publish.outcome != 'skipped')
+        run: |
+          set -e
+
+          if [ ! -f data/lemmy.db ]; then
+            echo "Lemmy database not found."
+            exit 1
+          fi
+
+          python - <<'PY'
+          import sqlite3
+
+          with sqlite3.connect("data/lemmy.db", timeout=30) as db:
+              result = db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+              if result and result[0] != 0:
+                  raise RuntimeError("SQLite checkpoint failed")
+
+              integrity = db.execute("PRAGMA integrity_check").fetchone()
+              if integrity != ("ok",):
+                  raise RuntimeError(f"Database integrity failure: {integrity}")
+          PY
+
+          git -C state-repo pull --rebase origin main
+          cp data/lemmy.db state-repo/lemmy.db
+
+          git -C state-repo config user.name "github-actions[bot]"
+          git -C state-repo config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C state-repo add lemmy.db
+
+          if ! git -C state-repo diff --cached --quiet; then
+            git -C state-repo commit -m "Update Lemmy database"
+            git -C state-repo push origin main
+          else
+            echo "No database changes."
+          fi

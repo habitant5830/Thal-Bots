@@ -1,0 +1,15 @@
+FEEDS = [
+    "https://www.omgubuntu.co.uk/feed",
+    "https://www.phoronix.com/rss.php",
+    "https://lwn.net/headlines/newrss",
+    "https://www.gamingonlinux.com/article_rss.php",
+    "https://archlinux.org/feeds/news/",
+    "https://bits.debian.org/feeds/atom.xml",
+    "https://9to5linux.com/feed",
+    "https://feed.itsfoss.com/",
+    "https://distrowatch.com/news/dw.xml",
+    "https://fedoramagazine.org/feed/",
+    "https://planet.kde.org/rss20.xml",
+    "https://thisweek.gnome.org/index.xml",
+    "https://blog.linuxmint.com/?feed=rss2",
+]

@@ -1,3 +1,23 @@
+
+# Environment
 .env
-venv
+venv/
+.venv/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Logs
 bot.log
+*.log
+
+# SQLite temporary files
+*-shm
+*-wal
+
+# Private SQLite databases
+bot.db
+
+# Local databases, backups and production snapshots
+data/
