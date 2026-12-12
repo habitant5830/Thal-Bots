@@ -1,8 +1,6 @@
 
-import html
 import logging
 import os
-from urllib.parse import urlparse
 
 import requests
 from dotenv import load_dotenv
@@ -13,6 +11,11 @@ from core.pipeline import (
     configure_logging,
     create_run_id,
     process_articles as run_pipeline,
+)
+from core.telegram_formatter import (
+    clean_summary,
+    format_message,
+    get_source_name,
 )
 
 
@@ -44,48 +47,6 @@ def get_telegram_config():
     return (
         f"https://api.telegram.org/bot{token}/sendMessage",
         chat_id,
-    )
-
-
-def clean_summary(summary):
-    summary = html.unescape(summary or "")
-    summary = html.escape(
-        summary.replace("\n", " ").strip()
-    )
-
-    if len(summary) > 300:
-        summary = summary[:297].rstrip() + "..."
-
-    return summary
-
-
-def get_source_name(source):
-    hostname = urlparse(source).hostname or source
-    return hostname.removeprefix("www.")
-
-
-def format_message(article):
-    title = html.escape(
-        (article.title or "No title").strip()
-    )
-
-    source = html.escape(
-        get_source_name(article.source)
-    )
-
-    summary = clean_summary(article.summary)
-    link = (article.url or "").strip()
-
-    if not link:
-        return None
-
-    safe_link = html.escape(link, quote=True)
-
-    return (
-        f"📰 <b>{title}</b>\n"
-        f"📡 <i>{source}</i>\n\n"
-        f"{summary}\n\n"
-        f'🔗 <a href="{safe_link}">Read full article</a>'
     )
 
 
